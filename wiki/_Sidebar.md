@@ -1,7 +1,7 @@
 **Terrain Voxel**
 
-* [Главная](Home)
-* [Как устроена местность](Terrain)
-* [Сборка и свои блоки](Api)
+* [Home](Home)
+* [How the terrain works](Terrain)
+* [Building and adding blocks](Api)
 
-[Репозиторий](https://github.com/Dead4W/mc_terrain_voxel)
+[Repository](https://github.com/Dead4W/mc_terrain_voxel)

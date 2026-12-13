@@ -1,4 +1,4 @@
-# Сборка и свои блоки
+# Building and adding blocks
 
 Java 21, NeoForge 21.1.268, Minecraft 1.21.1.
 
@@ -8,31 +8,29 @@ Java 21, NeoForge 21.1.268, Minecraft 1.21.1.
 
 Jar: `build/libs/terrain_voxel-0.1.0.jar`.
 
-`./gradlew runClient` запускает клиент (в конфиге запуска 8 ГБ). `./gradlew runData` заново пишет модели и теги в `src/generated/resources`.
+`./gradlew runClient` starts the client (the run is configured with 8 GB). `./gradlew runData` regenerates models and tags into `src/generated/resources`.
 
-## Чужие блоки
+## Extra blocks
 
-Вызов из конструктора своего мода, до заморозки реестров. Сам базовый блок регистрируется как обычно.
+Call this from your mod's constructor, before registries freeze. Register the base block as usual.
 
 ```java
 VoxelMaterials.add(VoxelMaterials.uniform("mymod", "marble"));
 ```
 
-Двойнику нужен blockstate в пространстве имён `terrain_voxel`, иначе клиент не подменит модель:
+The twin needs a blockstate in the `terrain_voxel` namespace, or the client will not swap the model:
 
-`assets/terrain_voxel/blockstates/voxel_mymod_marble.json` → модель `terrain_voxel:block/voxel/voxel_mymod_marble`.
+`assets/terrain_voxel/blockstates/voxel_mymod_marble.json` → model `terrain_voxel:block/voxel/voxel_mymod_marble`.
 
-Читать и писать содержимое:
+Read and write the contents:
 
 ```java
 long[] bits = Voxels.read(level, pos, state);
 Voxels.write(level, pos, Voxels.twin(state), bits);
 ```
 
-`read` для целого блока возвращает полный битсет. `write` сам ставит воздух, исходный блок или двойник.
+`read` returns a full bitset for a solid block. `write` places air, the original block, or the twin.
 
-## Чего мод не делает
+## What the mod does not do
 
-Не ломает блоки буром и не выдаёт дроп с частичного блока: у двойника нет лут-таблицы. Добычу считает тот мод, который пишет биты. В сборке Space Engineers это `se_core`: ручной и корабельный бур остаются там, свои руды он добавляет через `VoxelMaterials.add`.
-
-Миры, где блоки ещё назывались `se_core:voxel_*`, нужно перегенерировать.
+It does not mine blocks and it does not drop items from a partial block: the twin has no loot table. The mod that writes the bits decides what comes out.

@@ -1,18 +1,18 @@
-Мод для Minecraft **1.21.1** и NeoForge: поверхность и пещеры обычного мира пересчитываются в сетке **1/16 блока**. Генератор не заменяется. Поверх готового рельефа ставятся две фичи на шаге `top_layer_modification`.
+A Minecraft **1.21.1** and NeoForge mod. The surface and caves of a normal world are rebuilt on a **1/16 block** grid. Worldgen is not replaced. Two features run on the `top_layer_modification` step, on top of the finished terrain.
 
-Репозиторий: [Dead4W/mc_terrain_voxel](https://github.com/Dead4W/mc_terrain_voxel)
+Repository: [Dead4W/mc_terrain_voxel](https://github.com/Dead4W/mc_terrain_voxel)
 
-## Скриншоты
+## Screenshots
 
-Берег. Песок режется уступами примерно по четверти блока, земля на склоне мягче, кромка у воды повторяет линию берега.
+A shore. Sand is cut in steps of about a quarter block, dirt on the slope is softer, and the waterline follows the shore.
 
-![Берег: слоистый песок и склон](shore.png)
+![Shore: layered sand and a slope](shore.png)
 
-Небольшая яма в ровном лесу. Плоская трава остаётся обычными блоками, край среза и грунт внутри уже в сетке 1/16.
+A small hollow in a flat forest. Flat grass stays as ordinary blocks. The cut edge and the dirt inside are already on the 1/16 grid.
 
-![Яма: срез травы и грунт](hollow.png)
+![Hollow: a cut grass edge and dirt](hollow.png)
 
-## Страницы
+## Pages
 
-* [Как устроена местность](Terrain)
-* [Сборка и свои блоки](Api)
+* [How the terrain works](Terrain)
+* [Building and adding blocks](Api)

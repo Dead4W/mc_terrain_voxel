@@ -1,25 +1,25 @@
-# Как устроена местность
+# How the terrain works
 
-## Воксели
+## Voxels
 
-У камня, земли, песка, гравия, глины, льда, песчаника, терракоты и ванильных руд железа, меди и золота есть двойник `terrain_voxel:voxel_<namespace>_<path>`. Если загружен Create, то же самое для его камней и цинковой руды.
+Stone, dirt, sand, gravel, clay, ice, sandstone, terracotta, and the vanilla iron, copper, and gold ores each have a twin `terrain_voxel:voxel_<namespace>_<path>`. When Create is loaded, the same applies to its stones and zinc ore.
 
-Полный блок остаётся исходным, без block entity. Пустой становится воздухом или водой, если рядом источник. Всё промежуточное — воксельный блок: 16×16×16 бит в block entity. Одинаковые формы делят один экземпляр данных, вместе с коллизией и мешем.
+A full block stays the original block, with no block entity. An empty block becomes air, or water when a source touches it. Anything in between is a voxel block: 16×16×16 bits stored on a block entity. Identical shapes share one data object, including collision and the mesh.
 
-Столкновение точное, по битам. Рамка выделения — описывающий прямоугольник. Рендер — greedy-меш с текстурой исходного блока; грани на границе блока отсекаются соседом, чтобы ваниль могла их скрыть. Освещение плоское: ванильный smooth lighting считает свет поблочно и странно затеняет внутренние грани.
+Collision matches the bits. The selection box is the bounding box. Rendering is a greedy mesh using the original block's texture. Faces on a block boundary are left to the neighbour so vanilla can cull them. Lighting is flat: vanilla smooth lighting is computed per block and shades the inner faces badly.
 
-Подъём по склону из ступенек 1/16 не сбрасывает скорость каждый тик. Поток воды смотрит на заранее посчитанные маски граней.
+Walking up 1/16 steps does not reset speed every tick. Water flow uses precomputed face masks.
 
-Двойники намеренно не входят в `#dirt` и `#sand`, поэтому растения и снег над изменённой поверхностью не стоят.
+The twins are intentionally not in `#dirt` or `#sand`, so plants and snow do not stand on a changed surface.
 
-## Поверхность
+## Surface
 
-Фича `terrain_voxel:smooth_terrain`. Берётся исходная высота каждой колонки. Сглаженный чанк запоминает её во вложении `terrain_voxel:original_ground`, соседи считают по ней, поэтому шва на границе чанка нет.
+Feature `terrain_voxel:smooth_terrain`. Each column starts from its original height. A smoothed chunk stores that height in the `terrain_voxel:original_ground` attachment, and neighbours read it back, so chunk borders do not seam.
 
-Высоты размываются круглым ядром в точке со сдвигом, плюс неровный шум. На склоне шум сильнее, на равнине только пятнами — остальное остаётся обычными блоками. Камень получает уступы примерно по четверти блока, грунт и песок остаются мягкими. Срезается и достраивается не больше двух блоков. Работает и под водой: воксели waterloggable.
+Heights are blurred with a round kernel at a shifted sample, plus uneven noise. Noise is stronger on slopes and only appears in patches on flat ground, so the rest stays ordinary blocks. Stone gets steps of about a quarter block. Dirt and sand stay soft. Cut and fill stay within two blocks. It works underwater: the voxels are waterloggable.
 
-## Пещеры
+## Caves
 
-Фича `terrain_voxel:smooth_caves`, тот же шаг, раньше поверхности. Ниже исходной земли у каждого угла блока считается плотность: доля твёрдых соседей плюс шум там, где твёрдое граничит с пустым. Внутри блока плотность интерполируется, порог 1/2. Твёрдые блоки срезаются, пустые рядом с породой достраиваются материалом соседа.
+Feature `terrain_voxel:smooth_caves`, on the same step, before the surface. Below the original ground, each block corner gets a density: the share of solid neighbours, plus noise where solid meets empty. Density is interpolated inside the block, with a threshold of 1/2. Solid blocks are cut back. Empty cells next to stone are filled with the neighbour's material.
 
-Обе фичи выключаются удалением `data/terrain_voxel/neoforge/biome_modifier/add_smooth_terrain.json`.
+Remove `data/terrain_voxel/neoforge/biome_modifier/add_smooth_terrain.json` to turn both features off.
