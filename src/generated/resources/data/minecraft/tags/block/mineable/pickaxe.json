@@ -1,0 +1,66 @@
+{
+  "values": [
+    "terrain_voxel:voxel_minecraft_stone",
+    "terrain_voxel:voxel_minecraft_granite",
+    "terrain_voxel:voxel_minecraft_diorite",
+    "terrain_voxel:voxel_minecraft_andesite",
+    "terrain_voxel:voxel_minecraft_tuff",
+    "terrain_voxel:voxel_minecraft_calcite",
+    "terrain_voxel:voxel_minecraft_terracotta",
+    "terrain_voxel:voxel_minecraft_packed_ice",
+    "terrain_voxel:voxel_minecraft_blue_ice",
+    "terrain_voxel:voxel_minecraft_dripstone_block",
+    "terrain_voxel:voxel_minecraft_smooth_basalt",
+    "terrain_voxel:voxel_minecraft_iron_ore",
+    "terrain_voxel:voxel_minecraft_deepslate_iron_ore",
+    "terrain_voxel:voxel_minecraft_copper_ore",
+    "terrain_voxel:voxel_minecraft_deepslate_copper_ore",
+    "terrain_voxel:voxel_minecraft_gold_ore",
+    "terrain_voxel:voxel_minecraft_deepslate_gold_ore",
+    "terrain_voxel:voxel_minecraft_white_terracotta",
+    "terrain_voxel:voxel_minecraft_orange_terracotta",
+    "terrain_voxel:voxel_minecraft_light_gray_terracotta",
+    "terrain_voxel:voxel_minecraft_yellow_terracotta",
+    "terrain_voxel:voxel_minecraft_red_terracotta",
+    "terrain_voxel:voxel_minecraft_brown_terracotta",
+    "terrain_voxel:voxel_minecraft_deepslate",
+    "terrain_voxel:voxel_minecraft_sandstone",
+    "terrain_voxel:voxel_minecraft_red_sandstone",
+    {
+      "id": "terrain_voxel:voxel_create_zinc_ore",
+      "required": false
+    },
+    {
+      "id": "terrain_voxel:voxel_create_deepslate_zinc_ore",
+      "required": false
+    },
+    {
+      "id": "terrain_voxel:voxel_create_asurine",
+      "required": false
+    },
+    {
+      "id": "terrain_voxel:voxel_create_crimsite",
+      "required": false
+    },
+    {
+      "id": "terrain_voxel:voxel_create_ochrum",
+      "required": false
+    },
+    {
+      "id": "terrain_voxel:voxel_create_veridium",
+      "required": false
+    },
+    {
+      "id": "terrain_voxel:voxel_create_limestone",
+      "required": false
+    },
+    {
+      "id": "terrain_voxel:voxel_create_scorchia",
+      "required": false
+    },
+    {
+      "id": "terrain_voxel:voxel_create_scoria",
+      "required": false
+    }
+  ]
+}

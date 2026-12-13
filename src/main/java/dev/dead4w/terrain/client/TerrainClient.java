@@ -1,0 +1,58 @@
+package dev.dead4w.terrain.client;
+
+import dev.dead4w.terrain.TerrainBlocks;
+import dev.dead4w.terrain.VoxelMaterials;
+import dev.dead4w.terrain.block.VoxelBlock;
+import net.minecraft.client.renderer.BiomeColors;
+import net.minecraft.client.renderer.block.BlockModelShaper;
+import net.minecraft.client.resources.model.Material;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.inventory.InventoryMenu;
+import net.minecraft.world.level.GrassColor;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.client.event.ModelEvent;
+import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+
+/** Swaps the full-cube baked model of every voxel block for the 1/16 mesh. */
+public final class TerrainClient {
+    private TerrainClient() {}
+
+    public static void init(IEventBus modBus) {
+        modBus.addListener(TerrainClient::models);
+        modBus.addListener(TerrainClient::blockColors);
+        ShotRunner.init();
+    }
+
+    private static void models(ModelEvent.ModifyBakingResult event) {
+        var atlas = InventoryMenu.BLOCK_ATLAS;
+        var materials = VoxelMaterials.all();
+        for (int i = 0; i < materials.size() && i < TerrainBlocks.VOXEL.size(); i++) {
+            VoxelMaterials.Material material = materials.get(i);
+            VoxelBlock block = TerrainBlocks.VOXEL.get(i);
+            var top = sprite(event, atlas, material.top());
+            var side = sprite(event, atlas, material.side());
+            var bottom = sprite(event, atlas, material.bottom());
+            for (var state : block.getStateDefinition().getPossibleStates()) {
+                var loc = BlockModelShaper.stateToModelLocation(state);
+                var original = event.getModels().get(loc);
+                if (original == null) continue;
+                event.getModels().put(loc, new VoxelBakedModel(original, top, side, bottom, material.tintTop()));
+            }
+        }
+    }
+
+    private static net.minecraft.client.renderer.texture.TextureAtlasSprite sprite(
+            ModelEvent.ModifyBakingResult event, ResourceLocation atlas, String texture) {
+        return event.getTextureGetter().apply(new Material(atlas, ResourceLocation.parse(texture)));
+    }
+
+    private static void blockColors(RegisterColorHandlersEvent.Block event) {
+        var materials = VoxelMaterials.all();
+        for (int i = 0; i < materials.size() && i < TerrainBlocks.VOXEL.size(); i++) {
+            if (!materials.get(i).tintTop()) continue;
+            event.register((state, level, pos, tint) -> level != null && pos != null
+                    ? BiomeColors.getAverageGrassColor(level, pos) : GrassColor.getDefaultColor(),
+                    TerrainBlocks.VOXEL.get(i));
+        }
+    }
+}

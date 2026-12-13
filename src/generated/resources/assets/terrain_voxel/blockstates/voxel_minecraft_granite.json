@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "waterlogged=false": {
+      "model": "terrain_voxel:block/voxel/voxel_minecraft_granite"
+    },
+    "waterlogged=true": {
+      "model": "terrain_voxel:block/voxel/voxel_minecraft_granite"
+    }
+  }
+}

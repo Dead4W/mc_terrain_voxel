@@ -1,0 +1,15 @@
+{
+  "values": [
+    "terrain_voxel:voxel_minecraft_dirt",
+    "terrain_voxel:voxel_minecraft_coarse_dirt",
+    "terrain_voxel:voxel_minecraft_rooted_dirt",
+    "terrain_voxel:voxel_minecraft_sand",
+    "terrain_voxel:voxel_minecraft_red_sand",
+    "terrain_voxel:voxel_minecraft_gravel",
+    "terrain_voxel:voxel_minecraft_clay",
+    "terrain_voxel:voxel_minecraft_snow_block",
+    "terrain_voxel:voxel_minecraft_grass_block",
+    "terrain_voxel:voxel_minecraft_podzol",
+    "terrain_voxel:voxel_minecraft_mycelium"
+  ]
+}
