@@ -1,60 +1,58 @@
 # Terrain Voxel
 
-Мод для **Minecraft 1.21.1 / NeoForge**: поверхность и пещеры обычного мира пересчитываются в сетке **1/16 блока**. Генератор мира не заменяется — поверх готового рельефа ставится одна фича.
+A **Minecraft 1.21.1 / NeoForge** mod. The surface and caves of a normal world are rebuilt on a **1/16 block** grid. Worldgen is not replaced: one feature runs on top of the finished terrain.
 
-Сборка: Java 21, NeoForge 21.1.268.
+Build: Java 21, NeoForge 21.1.268.
 
-## Как это выглядит
+## What it looks like
 
-Берег. Песок режется уступами примерно по четверти блока, земля на склоне — мягче, у воды кромка повторяет линию берега.
+A shore. Sand is cut in steps of about a quarter block, dirt on the slope is softer, and the waterline follows the shore.
 
-![Берег](docs/screenshots/shore.png)
+![Shore](docs/screenshots/shore.png)
 
-Небольшая яма в ровном лесу. Плоская трава остаётся обычными блоками, а край среза и грунт внутри уже в сетке 1/16.
+A small hollow in a flat forest. Flat grass stays as ordinary blocks. The cut edge and the dirt inside are already on the 1/16 grid.
 
-![Яма](docs/screenshots/hollow.png)
+![Hollow](docs/screenshots/hollow.png)
 
-Подробнее — в [вики](https://github.com/Dead4W/mc_terrain_voxel/wiki).
+More detail is in the [wiki](https://github.com/Dead4W/mc_terrain_voxel/wiki).
 
-## Что делает мод
+## What the mod does
 
-У камня, земли, песка, гравия, глины, льда, песчаника, терракоты и ванильных руд железа, меди и золота есть двойник `terrain_voxel:voxel_<namespace>_<path>`. Если стоит Create, то же самое для его камней и цинковой руды.
+Stone, dirt, sand, gravel, clay, ice, sandstone, terracotta, and the vanilla iron, copper, and gold ores each have a twin `terrain_voxel:voxel_<namespace>_<path>`. When Create is loaded, the same applies to its stones and zinc ore.
 
-- Полный блок остаётся исходным, без block entity. Пустой становится воздухом (или водой, если рядом источник). Всё промежуточное — воксельный блок: 16×16×16 бит в block entity.
-- Столкновение точное, по битам. Рамка выделения — описывающий прямоугольник. Рендер — greedy-меш с текстурой исходного блока; на границе блока грани отсекаются соседом.
-- Подъём по склону из ступенек 1/16 не сбрасывает скорость каждый тик.
-- Поток воды смотрит на заранее посчитанные маски граней, а не собирает две точные формы на каждую проверку.
+- A full block stays the original block, with no block entity. An empty block becomes air, or water when a source touches it. Anything in between is a voxel block: 16×16×16 bits stored on a block entity.
+- Collision matches the bits. The selection box is the bounding box. Rendering is a greedy mesh using the original block's texture. Faces on a block boundary are left to the neighbour, so vanilla can cull them.
+- Walking up 1/16 steps does not reset speed every tick.
+- Water flow uses precomputed face masks instead of merging two exact shapes on every check.
 
-Сглаживание (`terrain_voxel:smooth_terrain`) и пещеры (`terrain_voxel:smooth_caves`) висят на шаге `top_layer_modification` во всех биомах Overworld, пещеры раньше поверхности. Оба выключаются удалением `data/terrain_voxel/neoforge/biome_modifier/add_smooth_terrain.json`.
+Smoothing (`terrain_voxel:smooth_terrain`) and caves (`terrain_voxel:smooth_caves`) run on the `top_layer_modification` step in every Overworld biome, caves first. Remove `data/terrain_voxel/neoforge/biome_modifier/add_smooth_terrain.json` to turn both off.
 
-Поверхность строится по *исходной* высоте колонки. Сглаженный чанк запоминает её во вложении `terrain_voxel:original_ground`, соседи считают по ней, поэтому шва на границе чанка нет. Высоты размываются круглым ядром в точке со сдвигом, плюс неровный шум: на склоне он сильнее, на равнине только пятнами. Камень получает уступы примерно по четверти блока, грунт и песок остаются мягкими. Срезается и достраивается не больше двух блоков. Растения и снег над изменённой поверхностью убираются: воксельные двойники намеренно не входят в `#dirt` и `#sand`.
+The surface is built from the *original* column height. A smoothed chunk stores that height in the `terrain_voxel:original_ground` attachment, and neighbours read it back, so chunk borders do not seam. Heights are blurred with a round kernel at a shifted sample, plus uneven noise: stronger on slopes, only in patches on flat ground. Stone gets steps of about a quarter block. Dirt and sand stay soft. Cut and fill stay within two blocks. Plants and snow above a changed surface are removed, because the voxel twins are intentionally not in `#dirt` or `#sand`.
 
-Чужой мод добавляет свои блоки из конструктора, до заморозки реестров:
+Another mod registers its own blocks from its constructor, before registries freeze:
 
 ```java
 VoxelMaterials.add(VoxelMaterials.uniform("mymod", "marble"));
 ```
 
-Базовый блок регистрируется как обычно. Двойнику нужен blockstate в пространстве имён этого мода, иначе клиент не подменит модель:
+Register the base block as usual. The twin needs a blockstate in the `terrain_voxel` namespace, or the client will not swap the model:
 
-`assets/terrain_voxel/blockstates/voxel_mymod_marble.json` → модель `terrain_voxel:block/voxel/voxel_mymod_marble`.
+`assets/terrain_voxel/blockstates/voxel_mymod_marble.json` → model `terrain_voxel:block/voxel/voxel_mymod_marble`.
 
-Читать и писать содержимое:
+Read and write the contents:
 
 ```java
 long[] bits = Voxels.read(level, pos, state);
 Voxels.write(level, pos, Voxels.twin(state), bits);
 ```
 
-`read` для целого блока возвращает полный битсет. `write` сам ставит воздух, исходный блок или двойник.
+`read` returns a full bitset for a solid block. `write` places air, the original block, or the twin.
 
-## Чего мод не делает
+## What it does not do
 
-Не ломает блоки буром и не выдаёт дроп с частичного блока: у двойника нет лут-таблицы. Добычу считает тот мод, который пишет биты. В сборке Space Engineers это `se_core` (ручной и корабельный бур); свои руды он добавляет через `VoxelMaterials.add`.
+It does not mine blocks and it does not drop items from a partial block: the twin has no loot table. The mod that writes the bits decides what comes out.
 
-Старые миры с блоками `se_core:voxel_*` нужно перегенерировать: идентификаторы переехали в `terrain_voxel`.
-
-## Сборка
+## Build
 
 ```bash
 ./gradlew build
@@ -62,4 +60,4 @@ Voxels.write(level, pos, Voxels.twin(state), bits);
 
 Jar: `build/libs/terrain_voxel-0.1.0.jar`.
 
-`./gradlew runClient` — клиент. `./gradlew runData` заново пишет модели и теги в `src/generated/resources`. `./gradlew runShots` создаёт мир, снимает кадры в `docs/screenshots` и выходит; это только для разработки.
+`./gradlew runClient` starts the client. `./gradlew runData` regenerates models and tags into `src/generated/resources`. `./gradlew runShots` creates a world, writes frames into `docs/screenshots`, and exits. That run is for development only.
