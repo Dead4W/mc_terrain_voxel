@@ -21,8 +21,43 @@ jobs:
         run: ./gradlew build --no-daemon
 
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           name: terrain_voxel
           path: build/libs/*.jar
           if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: terrain_voxel
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VER=$(grep '^mod_version=' gradle.properties | cut -d= -f2)
+          TAG="v${VER}"
+          SRC=$(find dist -type f -name 'terrain_voxel-*.jar' ! -name '*sources*' ! -name '*javadoc*' | head -1)
+          test -n "$SRC"
+          cp "$SRC" terrain_voxel.jar
+          cp "$SRC" "terrain_voxel-${VER}.jar"
+          NOTES="Built from ${GITHUB_SHA}."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" terrain_voxel.jar "terrain_voxel-${VER}.jar" --clobber
+            gh release edit "$TAG" --latest --title "Terrain Voxel ${VER}" --notes "$NOTES"
+          else
+            gh release create "$TAG" terrain_voxel.jar "terrain_voxel-${VER}.jar" \
+              --title "Terrain Voxel ${VER}" \
+              --notes "$NOTES" \
+              --latest
+          fi
