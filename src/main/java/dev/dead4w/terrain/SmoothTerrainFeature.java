@@ -1,0 +1,312 @@
+package dev.dead4w.terrain;
+
+import dev.dead4w.terrain.block.VoxelBlock;
+import dev.dead4w.terrain.block.VoxelBlockEntity;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.util.Mth;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SnowyDirtBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.LegacyRandomSource;
+import net.minecraft.world.level.levelgen.synth.SimplexNoise;
+import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
+import net.minecraft.world.level.levelgen.feature.configurations.NoneFeatureConfiguration;
+
+/**
+ * Re-generates the terrain surface at 1/16 resolution (PLAN.md §3.4), within two blocks of the original ground.
+ * <p>
+ * The surface is a continuous field in world coordinates, so it is not tied to the block grid and chunk seams match
+ * (the original ground of every column is used: smoothed chunks keep it in {@link TerrainAttachments#ORIGINAL_GROUND}):
+ * <ul>
+ *   <li>column heights are blurred with a round kernel at a domain-warped point, so contours wander and slopes
+ *   become rounded mounds and hollows instead of planar ramps between two blocks;</li>
+ *   <li>fractal simplex noise adds detail, scaled by the local relief; flat ground gets it only in patches, the
+ *   rest stays plain blocks;</li>
+ *   <li>rock (anything not dug with a shovel) gets strata ledges and ridged bumps; soil and sand stay soft.</li>
+ * </ul>
+ * Up to two ground blocks are cut down to that surface and up to two blocks above are filled up to it. Works under
+ * water too (voxel blocks are waterloggable). Caves: {@link SmoothCavesFeature}.
+ */
+public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration> {
+    private static final int NONE = Integer.MIN_VALUE;
+    /** Columns read around the chunk: blur radius + warp + half a block. */
+    private static final int M = 3, W = 16 + 2 * M;
+    /** How many blocks may be cut below / built above the original ground. */
+    private static final int CUT_DEPTH = 2, FILL_HEIGHT = 2;
+    /** Blur radius over column heights, in blocks. */
+    private static final float RADIUS = 1.6f, RADIUS2 = RADIUS * RADIUS;
+    /** Domain warp distance and scale, in blocks. */
+    private static final float WARP_AMP = 0.45f, WARP_SCALE = 3.5f;
+    /** Generation quantum: the surface is built from 1/Q-block cells (2×2×2 sub-voxels), far fewer mesh steps. */
+    static final int Q = 8;
+    /** Fractal detail on slopes: octave scales and amplitudes, in blocks. */
+    private static final float[] OCT_SCALE = {7f, 3.2f}, OCT_AMP = {0.3f, 0.14f};
+    /** Rock: strata ledge height, ridged bump amplitude and scale, in blocks. */
+    private static final float TERRACE = 0.25f, RIDGE_AMP = 0.2f, RIDGE_SCALE = 1.8f;
+    /** Relief (weighted height deviation) at which detail is at full strength. */
+    private static final float FULL_RELIEF = 0.45f;
+    /**
+     * Flat ground: patches (mask noise above PATCH_LO, full at PATCH_HI, scale in blocks) get this share of the
+     * slope detail. Margin bounds how much the mask changes within half a block.
+     */
+    private static final float FLAT_DETAIL = 0.6f, PATCH_LO = 0.05f, PATCH_HI = 0.45f, PATCH_SCALE = 14f,
+            PATCH_MARGIN = 0.15f;
+
+    public SmoothTerrainFeature() {
+        super(NoneFeatureConfiguration.CODEC);
+    }
+
+    @Override
+    public boolean place(FeaturePlaceContext<NoneFeatureConfiguration> ctx) {
+        long t0 = System.nanoTime();
+        int written = generate(ctx);
+        if (written >= 0) TerrainStats.SURFACE.add(System.nanoTime() - t0, written);
+        return written > 0;
+    }
+
+    /** Number of blocks written, -1 when the chunk was already smoothed. */
+    private static int generate(FeaturePlaceContext<NoneFeatureConfiguration> ctx) {
+        WorldGenLevel level = ctx.level();
+        ChunkPos cp = new ChunkPos(ctx.origin());
+        int bx = cp.getMinBlockX(), bz = cp.getMinBlockZ();
+        SimplexNoise noise = new SimplexNoise(new LegacyRandomSource(level.getSeed() ^ 0x5E0F7A11C0DEL));
+        BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
+        ChunkAccess chunk = level.getChunk(cp.x, cp.z);
+        if (chunk.getExistingDataOrNull(TerrainAttachments.ORIGINAL_GROUND) != null) return -1;
+        int[][] g = new int[W][W];
+        float[][] rock = new float[W][W];
+        for (int i = 0; i < W; i++)
+            for (int k = 0; k < W; k++) {
+                int x = bx + i - M, z = bz + k - M, h = originalGround(level, x, z, p);
+                g[i][k] = h;
+                if (h != NONE) rock[i][k] = rockiness(level, x, h, z, p);
+            }
+        int[] own = new int[256];
+        for (int lx = 0; lx < 16; lx++)
+            for (int lz = 0; lz < 16; lz++) own[lx | lz << 4] = g[lx + M][lz + M];
+        chunk.setData(TerrainAttachments.ORIGINAL_GROUND, own);
+        Field f = new Field(noise, g, rock, bx - M, bz - M);
+
+        int written = 0;
+        float[] hs = new float[256];
+        for (int lx = 0; lx < 16; lx++)
+            for (int lz = 0; lz < 16; lz++) {
+                int gh = g[lx + M][lz + M];
+                int x = bx + lx, z = bz + lz;
+                if (gh == NONE || flat(g, lx + M, lz + M) && !f.mayHavePatch(x + 0.5f, z + 0.5f)) continue;
+                BlockState ground = chunk.getBlockState(p.set(x, gh - 1, z));
+                VoxelBlock topVb = Voxels.twin(ground);
+                if (topVb == null || ground.getBlock() instanceof VoxelBlock) continue;
+                int cut = 1, fill = 0;
+                while (cut < CUT_DEPTH && cuttable(chunk.getBlockState(p.set(x, gh - 1 - cut, z)))) cut++;
+                while (fill < FILL_HEIGHT && open(chunk.getBlockState(p.set(x, gh + fill, z)))) fill++;
+                boolean any = false;
+                for (int qx = 0; qx < Q; qx++)
+                    for (int qz = 0; qz < Q; qz++) {
+                        float h = f.height(x + (qx + 0.5f) / Q, z + (qz + 0.5f) / Q);
+                        h = Float.isNaN(h) ? gh : Math.round(Mth.clamp(h, gh - cut, gh + fill) * Q) / (float) Q;
+                        any |= h != gh;
+                        for (int sx = qx * 2; sx < qx * 2 + 2; sx++)
+                            for (int sz = qz * 2; sz < qz * 2 + 2; sz++) hs[sx | sz << 4] = h;
+                    }
+                if (!any) continue;
+                int filled = 0;
+                for (int y = gh - cut; y < gh + fill; y++) {
+                    long[] bits = VoxelBits.empty();
+                    for (int sx = 0; sx < 16; sx++)
+                        for (int sz = 0; sz < 16; sz++) {
+                            int t = Math.min(16, Math.round((hs[sx | sz << 4] - y) * 16));
+                            for (int sy = 0; sy < t; sy++) VoxelBits.set(bits, VoxelBits.idx(sx, sy, sz));
+                        }
+                    p.set(x, y, z);
+                    if (y < gh) {
+                        if (VoxelBits.isFull(bits)) continue;
+                        if (VoxelBits.isEmpty(bits)) {
+                            clear(level, chunk, p);
+                            written++;
+                            continue;
+                        }
+                        BlockState here = chunk.getBlockState(p);
+                        // grass/podzol/mycelium stays on top when the dirt under it becomes the surface
+                        VoxelBlock vb = y < gh - 1 && here.is(Blocks.DIRT) && ground.getBlock() instanceof SnowyDirtBlock
+                                ? topVb : Voxels.twin(here);
+                        put(level, chunk, p, vb, bits, false);
+                        written++;
+                    } else {
+                        if (VoxelBits.isEmpty(bits)) break;
+                        put(level, chunk, p, topVb, bits, true);
+                        filled++;
+                        written++;
+                    }
+                }
+                // nothing may stand on a voxel surface: clear plants/snow above (tall plants, cane, cactus whole)
+                for (int n = 0; n < 4; n++) {
+                    BlockState s = chunk.getBlockState(p.set(x, gh + filled + n, z));
+                    if (!s.getFluidState().isEmpty() || !Voxels.isPlant(s)) break;
+                    chunk.setBlockState(p, Blocks.AIR.defaultBlockState(), false);
+                }
+            }
+        return written;
+    }
+
+    /** Original ground of a column: stored by an already smoothed chunk, otherwise read from the world. */
+    private static int originalGround(WorldGenLevel level, int x, int z, BlockPos.MutableBlockPos p) {
+        int[] stored = level.getChunk(x >> 4, z >> 4).getExistingDataOrNull(TerrainAttachments.ORIGINAL_GROUND);
+        if (stored != null && stored.length == 256) return stored[(x & 15) | (z & 15) << 4];
+        return groundHeight(level, x, z, p);
+    }
+
+    private static boolean cuttable(BlockState s) {
+        return Voxels.isTerrain(s) && !(s.getBlock() instanceof VoxelBlock);
+    }
+
+    /**
+     * Top of the original ground in a column: walks down through air, fluids, plants, leaves, logs and smoothing
+     * fill blocks; stops at terrain. {@link #NONE} when it hits anything else (buildings, roots, ...).
+     */
+    private static int groundHeight(WorldGenLevel level, int x, int z, BlockPos.MutableBlockPos p) {
+        int y = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z);
+        for (int n = 0; n < 64 && y > level.getMinBuildHeight(); n++, y--) {
+            BlockState s = level.getBlockState(p.set(x, y, z));
+            if (s.getBlock() instanceof VoxelBlock) {
+                if (level.getBlockEntity(p) instanceof VoxelBlockEntity be && be.isFill()) continue;
+                return y + 1;
+            }
+            if (Voxels.isTerrain(s)) return y + 1;
+            if (s.isAir() || !s.getFluidState().isEmpty() || Voxels.isPlant(s) || s.is(BlockTags.LEAVES)
+                    || s.is(BlockTags.LOGS)) continue;
+            return NONE;
+        }
+        return NONE;
+    }
+
+    /** A water source touches the position from above or the side. */
+    static boolean wet(WorldGenLevel level, BlockPos at) {
+        for (Direction d : Direction.values()) {
+            if (d == Direction.DOWN) continue;
+            var f = level.getFluidState(at.relative(d));
+            if (f.is(FluidTags.WATER) && f.isSource()) return true;
+        }
+        return false;
+    }
+
+    /** Writes a voxel block; it is waterlogged when a water source touches it from above or the side. */
+    static void put(WorldGenLevel level, ChunkAccess chunk, BlockPos pos, VoxelBlock vb, long[] bits, boolean fill) {
+        BlockPos at = pos.immutable();
+        boolean wet = wet(level, at);
+        BlockState state = vb.defaultBlockState().setValue(VoxelBlock.WATERLOGGED, wet);
+        chunk.setBlockState(at, state, false);
+        VoxelBlockEntity be = new VoxelBlockEntity(at, state);
+        be.setBitsRaw(bits);
+        be.setFill(fill);
+        chunk.setBlockEntity(be);
+        if (wet) chunk.markPosForPostprocessing(at);
+    }
+
+    /** A terrain block cut away completely: water when a water source touches it, air otherwise. */
+    static void clear(WorldGenLevel level, ChunkAccess chunk, BlockPos pos) {
+        BlockPos at = pos.immutable();
+        boolean wet = wet(level, at);
+        chunk.setBlockState(at, (wet ? Blocks.WATER : Blocks.AIR).defaultBlockState(), false);
+        if (wet) chunk.markPosForPostprocessing(at);
+    }
+
+    /** Air, a plant/snow layer, or water. */
+    static boolean open(BlockState s) {
+        if (!s.getFluidState().isEmpty()) return s.getFluidState().is(FluidTags.WATER) && s.getFluidState().isSource();
+        return s.isAir() || Voxels.isPlant(s);
+    }
+
+    /** Every column that can reach this one through the blur has the same height: the surface is exactly flat. */
+    private static boolean flat(int[][] g, int i, int k) {
+        int h = g[i][k];
+        for (int di = -M; di <= M; di++)
+            for (int dk = -M; dk <= M; dk++) {
+                int v = g[i + di][k + dk];
+                if (v != NONE && v != h) return false;
+            }
+        return true;
+    }
+
+    /**
+     * 1 for rock (strata, ridges), 0 for soil, sand, gravel, snow (soft). Reads the ground block, or the one under
+     * it when a smoothed neighbour already cut the top away.
+     */
+    private static float rockiness(WorldGenLevel level, int x, int gh, int z, BlockPos.MutableBlockPos p) {
+        for (int y = gh - 1; y >= gh - 1 - CUT_DEPTH; y--) {
+            VoxelBlock vb = Voxels.twin(level.getBlockState(p.set(x, y, z)));
+            if (vb != null) return vb.base().defaultBlockState().is(BlockTags.MINEABLE_WITH_SHOVEL) ? 0 : 1;
+        }
+        return 0;
+    }
+
+    private static float smoothstep(float e0, float e1, float v) {
+        float t = Mth.clamp((v - e0) / (e1 - e0), 0, 1);
+        return t * t * (3 - 2 * t);
+    }
+
+    /** The surface height field over the chunk and its margin; a pure function of world coordinates. */
+    private record Field(SimplexNoise noise, int[][] g, float[][] rock, int ox, int oz) {
+        private float n(float x, float z, float scale, float shift) {
+            return (float) noise.getValue(x / scale + shift, z / scale - shift);
+        }
+
+        /** Where flat ground gets bumps and dips (0..1); the rest of a meadow stays plain blocks. */
+        float patch(float px, float pz) {
+            return smoothstep(PATCH_LO, PATCH_HI, n(px, pz, PATCH_SCALE, 211.3f));
+        }
+
+        /** Conservative test at a column centre: the patch mask cannot reach this column. */
+        boolean mayHavePatch(float cx, float cz) {
+            return n(cx, cz, PATCH_SCALE, 211.3f) > PATCH_LO - PATCH_MARGIN;
+        }
+
+        float height(float px, float pz) {
+            float wx = px + WARP_AMP * n(px, pz, WARP_SCALE, 0);
+            float wz = pz + WARP_AMP * n(px, pz, WARP_SCALE, 57.3f);
+
+            float sw = 0, sh = 0, sh2 = 0, sr = 0;
+            int i0 = Mth.floor(wx - 0.5f - RADIUS), i1 = Mth.ceil(wx - 0.5f + RADIUS);
+            int k0 = Mth.floor(wz - 0.5f - RADIUS), k1 = Mth.ceil(wz - 0.5f + RADIUS);
+            for (int ix = i0; ix <= i1; ix++)
+                for (int iz = k0; iz <= k1; iz++) {
+                    int ai = ix - ox, ak = iz - oz;
+                    if (ai < 0 || ak < 0 || ai >= W || ak >= W) continue;
+                    int v = g[ai][ak];
+                    if (v == NONE) continue;
+                    float dx = ix + 0.5f - wx, dz = iz + 0.5f - wz, d2 = dx * dx + dz * dz;
+                    if (d2 >= RADIUS2) continue;
+                    float w = 1 - d2 / RADIUS2;
+                    w *= w;
+                    sw += w;
+                    sh += w * v;
+                    sh2 += w * v * v;
+                    sr += w * rock[ai][ak];
+                }
+            if (sw == 0) return Float.NaN;
+            float mean = sh / sw;
+            float relief = (float) Math.sqrt(Math.max(0, sh2 / sw - mean * mean));
+            float s = smoothstep(0, FULL_RELIEF, relief), r = sr / sw;
+
+            float a = Math.max(s, FLAT_DETAIL * patch(px, pz));
+            float h = mean;
+            for (int o = 0; o < OCT_SCALE.length; o++) h += a * OCT_AMP[o] * n(wx, wz, OCT_SCALE[o], 13.1f * (o + 1));
+            if (r > 0) {
+                float ridge = 1 - Math.abs(n(wx, wz, RIDGE_SCALE, -91.7f));
+                h += a * r * RIDGE_AMP * (ridge * ridge * ridge - 0.25f);
+                float t = h / TERRACE, fl = Mth.floor(t);
+                float ledge = (fl + smoothstep(0.35f, 0.65f, t - fl)) * TERRACE;
+                h = Mth.lerp(0.85f * s * r, h, ledge);
+            }
+            return h;
+        }
+    }
+}

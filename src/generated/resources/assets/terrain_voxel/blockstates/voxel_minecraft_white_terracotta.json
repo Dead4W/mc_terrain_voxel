@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "waterlogged=false": {
+      "model": "terrain_voxel:block/voxel/voxel_minecraft_white_terracotta"
+    },
+    "waterlogged=true": {
+      "model": "terrain_voxel:block/voxel/voxel_minecraft_white_terracotta"
+    }
+  }
+}
