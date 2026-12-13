@@ -30,7 +30,3 @@ Voxels.write(level, pos, Voxels.twin(state), bits);
 ```
 
 `read` returns a full bitset for a solid block. `write` places air, the original block, or the twin.
-
-## What the mod does not do
-
-It does not mine blocks and it does not drop items from a partial block: the twin has no loot table. The mod that writes the bits decides what comes out.
