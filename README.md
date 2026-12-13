@@ -14,7 +14,7 @@
 
 ![Яма](docs/screenshots/hollow.png)
 
-Подробнее — в [вики](wiki/Home.md).
+Подробнее — в [вики](https://github.com/Dead4W/mc_terrain_voxel/wiki).
 
 ## Что делает мод
 
