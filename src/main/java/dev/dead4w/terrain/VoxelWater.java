@@ -62,7 +62,7 @@ final class VoxelWater {
 
     /**
      * Plants left above air when the surface was cut. They never get a block update, so nothing else removes them.
-     * A snow layer on a voxel floats above the real surface. A partial voxel with ice on two sides is a hole in the sheet.
+     * A snow layer on a voxel floats above the real surface. A partial voxel in a freezing biome with ice on two sides is a hole in the sheet.
      */
     private static void dropFloating(ServerLevel level, LevelChunk chunk) {
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
@@ -132,9 +132,12 @@ final class VoxelWater {
     private static boolean holeInIce(ServerLevel level, LevelChunk chunk, BlockPos pos) {
         VoxelData data = VoxelStore.data(level, pos);
         if (data == null || data.isSolidCube()) return false;
+        // Water beside a voxel is a hole in the sheet only where the sea freezes. In a warm biome it is just the shore.
+        if (level.getBiome(pos).value().warmEnoughToRain(pos)) return false;
         BlockState above = chunk.getBlockState(pos.above());
+        // Under water the block is below the sheet, not in it.
         if (!above.isAir() && !above.is(Blocks.SNOW) && !above.is(Blocks.ICE) && !above.is(Blocks.FROSTED_ICE)
-                && above.getFluidState().isEmpty() && !Voxels.isPlant(above))
+                && !Voxels.isPlant(above))
             return false;
         int wet = 0;
         for (Direction direction : Direction.Plane.HORIZONTAL) {
