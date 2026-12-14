@@ -22,5 +22,9 @@ public final class TerrainAttachments {
                     .serialize(Codec.INT_STREAM.xmap(IntStream::toArray, Arrays::stream))
                     .build());
 
+    /** Partial blocks in the chunk. Synced with the chunk; there is no block entity. */
+    public static final Supplier<AttachmentType<VoxelStore>> VOXELS = TYPES.register("voxels",
+            () -> AttachmentType.serializable(VoxelStore::new).sync(VoxelStore.STREAM).build());
+
     private TerrainAttachments() {}
 }

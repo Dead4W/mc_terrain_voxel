@@ -1,12 +1,12 @@
 package dev.dead4w.terrain;
 
 import dev.dead4w.terrain.block.VoxelBlock;
-import dev.dead4w.terrain.block.VoxelBlockEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Blocks;
@@ -81,11 +81,12 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
         BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
         ChunkAccess chunk = level.getChunk(cp.x, cp.z);
         if (chunk.getExistingDataOrNull(TerrainAttachments.ORIGINAL_GROUND) != null) return -1;
+        StructurePieces pieces = StructurePieces.collect(level, cp);
         int[][] g = new int[W][W];
         float[][] rock = new float[W][W];
         for (int i = 0; i < W; i++)
             for (int k = 0; k < W; k++) {
-                int x = bx + i - M, z = bz + k - M, h = originalGround(level, x, z, p);
+                int x = bx + i - M, z = bz + k - M, h = originalGround(level, x, z, p, pieces);
                 g[i][k] = h;
                 if (h != NONE) rock[i][k] = rockiness(level, x, h, z, p);
             }
@@ -97,6 +98,7 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
 
         int written = 0;
         float[] hs = new float[256];
+        boolean[] changed = new boolean[256];
         for (int lx = 0; lx < 16; lx++)
             for (int lz = 0; lz < 16; lz++) {
                 int gh = g[lx + M][lz + M];
@@ -118,7 +120,15 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
                             for (int sz = qz * 2; sz < qz * 2 + 2; sz++) hs[sx | sz << 4] = h;
                     }
                 if (!any) continue;
-                int filled = 0;
+                changed[lx | lz << 4] = true;
+                BlockState[] plants = null;
+                int plantCount = 0;
+                for (int n = 0; n < 4; n++) {
+                    BlockState s = chunk.getBlockState(p.set(x, gh + n, z));
+                    if (!s.getFluidState().isEmpty() || !PlantSeat.standing(s)) break;
+                    if (plants == null) plants = new BlockState[4];
+                    plants[plantCount++] = s;
+                }
                 for (int y = gh - cut; y < gh + fill; y++) {
                     long[] bits = VoxelBits.empty();
                     for (int sx = 0; sx < 16; sx++)
@@ -127,6 +137,11 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
                             for (int sy = 0; sy < t; sy++) VoxelBits.set(bits, VoxelBits.idx(sx, sy, sz));
                         }
                     p.set(x, y, z);
+                    // A buried piece (trail ruins, a cellar) can sit inside the cut. Leave it whole.
+                    if (pieces.contains(x, y, z)) {
+                        if (y >= gh && VoxelBits.isEmpty(bits)) break;
+                        continue;
+                    }
                     if (y < gh) {
                         if (VoxelBits.isFull(bits)) continue;
                         if (VoxelBits.isEmpty(bits)) {
@@ -143,25 +158,46 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
                     } else {
                         if (VoxelBits.isEmpty(bits)) break;
                         put(level, chunk, p, topVb, bits, true);
-                        filled++;
                         written++;
                     }
                 }
-                // nothing may stand on a voxel surface: clear plants/snow above (tall plants, cane, cactus whole)
-                for (int n = 0; n < 4; n++) {
-                    BlockState s = chunk.getBlockState(p.set(x, gh + filled + n, z));
-                    if (!s.getFluidState().isEmpty() || !Voxels.isPlant(s)) break;
+                // The old plant can sit several blocks above the new surface, with air in between.
+                // Stop at the first non-plant and that plant is left floating.
+                int seat = Mth.ceil(hs[8 | 8 << 4] - 1.0e-3f);
+                for (int y = Math.min(seat, gh); y <= Math.max(seat, gh) + 3; y++) {
+                    if (pieces.contains(x, y, z)) continue;
+                    BlockState s = chunk.getBlockState(p.set(x, y, z));
+                    if (!s.getFluidState().isEmpty() || !Voxels.isPlant(s)) continue;
                     chunk.setBlockState(p, Blocks.AIR.defaultBlockState(), false);
                 }
+                if (plantCount > 0) {
+                    BlockPos soilPos = p.set(x, seat - 1, z).immutable();
+                    BlockState soil = chunk.getBlockState(soilPos);
+                    if (PlantSeat.allows(soil, plants[0], level, soilPos)) {
+                        for (int n = 0; n < plantCount; n++) {
+                            p.set(x, seat + n, z);
+                            BlockState here = chunk.getBlockState(p);
+                            if (!here.isAir() && !Voxels.isPlant(here)) break;
+                            chunk.setBlockState(p, plants[n], false);
+                        }
+                    }
+                }
+            }
+        // Snow and ice were placed on the original surface, before this feature. Changed columns get them again.
+        for (int lx = 0; lx < 16; lx++)
+            for (int lz = 0; lz < 16; lz++) {
+                int i = lx | lz << 4;
+                if (!changed[i] || own[i] == NONE) continue;
+                WinterCover.finish(level, chunk, bx + lx, bz + lz, own[i] - CUT_DEPTH, own[i] + FILL_HEIGHT, p);
             }
         return written;
     }
 
     /** Original ground of a column: stored by an already smoothed chunk, otherwise read from the world. */
-    private static int originalGround(WorldGenLevel level, int x, int z, BlockPos.MutableBlockPos p) {
+    private static int originalGround(WorldGenLevel level, int x, int z, BlockPos.MutableBlockPos p, StructurePieces pieces) {
         int[] stored = level.getChunk(x >> 4, z >> 4).getExistingDataOrNull(TerrainAttachments.ORIGINAL_GROUND);
         if (stored != null && stored.length == 256) return stored[(x & 15) | (z & 15) << 4];
-        return groundHeight(level, x, z, p);
+        return groundHeight(level, x, z, p, pieces);
     }
 
     private static boolean cuttable(BlockState s) {
@@ -169,27 +205,29 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
     }
 
     /**
-     * Top of the original ground in a column: walks down through air, fluids, plants, leaves, logs and smoothing
-     * fill blocks; stops at terrain. {@link #NONE} when it hits anything else (buildings, roots, ...).
+     * Top of the original ground in a column: walks down through air, fluids, plants, surface ice, leaves, logs and
+     * smoothing fill blocks; stops at terrain. {@link #NONE} when it hits anything else (buildings, roots, ...).
+     * A structure piece made of terrain blocks (a terracotta house) is a building, not ground.
      */
-    private static int groundHeight(WorldGenLevel level, int x, int z, BlockPos.MutableBlockPos p) {
+    private static int groundHeight(WorldGenLevel level, int x, int z, BlockPos.MutableBlockPos p, StructurePieces pieces) {
         int y = level.getHeight(Heightmap.Types.WORLD_SURFACE_WG, x, z);
         for (int n = 0; n < 64 && y > level.getMinBuildHeight(); n++, y--) {
             BlockState s = level.getBlockState(p.set(x, y, z));
             if (s.getBlock() instanceof VoxelBlock) {
-                if (level.getBlockEntity(p) instanceof VoxelBlockEntity be && be.isFill()) continue;
+                if (VoxelStore.isFill(level, p)) continue;
                 return y + 1;
             }
+            if (pieces.protects(x, y, z, s)) return NONE;
             if (Voxels.isTerrain(s)) return y + 1;
-            if (s.isAir() || !s.getFluidState().isEmpty() || Voxels.isPlant(s) || s.is(BlockTags.LEAVES)
-                    || s.is(BlockTags.LOGS)) continue;
+            if (s.isAir() || !s.getFluidState().isEmpty() || Voxels.isPlant(s) || s.is(Blocks.ICE)
+                    || s.is(Blocks.FROSTED_ICE) || s.is(BlockTags.LEAVES) || s.is(BlockTags.LOGS)) continue;
             return NONE;
         }
         return NONE;
     }
 
     /** A water source touches the position from above or the side. */
-    static boolean wet(WorldGenLevel level, BlockPos at) {
+    static boolean wet(BlockGetter level, BlockPos at) {
         for (Direction d : Direction.values()) {
             if (d == Direction.DOWN) continue;
             var f = level.getFluidState(at.relative(d));
@@ -204,10 +242,8 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
         boolean wet = wet(level, at);
         BlockState state = vb.defaultBlockState().setValue(VoxelBlock.WATERLOGGED, wet);
         chunk.setBlockState(at, state, false);
-        VoxelBlockEntity be = new VoxelBlockEntity(at, state);
-        be.setBitsRaw(bits);
-        be.setFill(fill);
-        chunk.setBlockEntity(be);
+        VoxelStore.put(chunk, at, bits, fill, !wet, false);
+        VoxelStore.publish(level.getLevel(), chunk);
         if (wet) chunk.markPosForPostprocessing(at);
     }
 
@@ -215,12 +251,15 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
     static void clear(WorldGenLevel level, ChunkAccess chunk, BlockPos pos) {
         BlockPos at = pos.immutable();
         boolean wet = wet(level, at);
+        VoxelStore.remove(chunk, at, false);
+        VoxelStore.publish(level.getLevel(), chunk);
         chunk.setBlockState(at, (wet ? Blocks.WATER : Blocks.AIR).defaultBlockState(), false);
         if (wet) chunk.markPosForPostprocessing(at);
     }
 
-    /** Air, a plant/snow layer, or water. */
+    /** Air, a plant/snow layer, water, or surface ice a rising slope may replace. */
     static boolean open(BlockState s) {
+        if (s.is(Blocks.ICE) || s.is(Blocks.FROSTED_ICE)) return true;
         if (!s.getFluidState().isEmpty()) return s.getFluidState().is(FluidTags.WATER) && s.getFluidState().isSource();
         return s.isAir() || Voxels.isPlant(s);
     }

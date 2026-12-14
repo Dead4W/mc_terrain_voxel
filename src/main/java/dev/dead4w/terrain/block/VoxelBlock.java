@@ -13,21 +13,24 @@ import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.LevelReader;
+import dev.dead4w.terrain.VoxelData;
+import dev.dead4w.terrain.VoxelStore;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.EntityBlock;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import net.neoforged.neoforge.common.util.TriState;
+import dev.dead4w.terrain.PlantSeat;
 
 import java.util.function.Supplier;
 
 /**
- * A natural block partly mined or smoothed: 16×16×16 sub-voxels kept in a {@link VoxelBlockEntity}.
+ * A natural block partly mined or smoothed: 16×16×16 sub-voxels kept in the chunk's {@link VoxelStore}.
  * Full = the base block itself, empty = air (see {@link dev.dead4w.terrain.Voxels}).
  */
-public class VoxelBlock extends Block implements EntityBlock, SimpleWaterloggedBlock {
+public class VoxelBlock extends Block implements SimpleWaterloggedBlock {
     public static final BooleanProperty WATERLOGGED = BlockStateProperties.WATERLOGGED;
     private final Supplier<Block> base;
 
@@ -51,17 +54,24 @@ public class VoxelBlock extends Block implements EntityBlock, SimpleWaterloggedB
     @Override
     protected void tick(BlockState state, net.minecraft.server.level.ServerLevel level, BlockPos pos,
                         net.minecraft.util.RandomSource random) {
-        if (state.getValue(WATERLOGGED)) return;
-        for (Direction d : Direction.values()) {
-            if (d == Direction.DOWN) continue;
-            FluidState f = level.getFluidState(pos.relative(d));
-            if (f.is(net.minecraft.tags.FluidTags.WATER) && f.isSource()) {
-                level.setBlock(pos, state.setValue(WATERLOGGED, true), UPDATE_ALL);
-                level.scheduleTick(pos, Fluids.WATER, Fluids.WATER.getTickDelay(level));
-                return;
+        if (!state.getValue(WATERLOGGED)) {
+            for (Direction d : Direction.values()) {
+                if (d == Direction.DOWN) continue;
+                FluidState f = level.getFluidState(pos.relative(d));
+                if (f.is(net.minecraft.tags.FluidTags.WATER) && f.isSource()) {
+                    level.setBlock(pos, state.setValue(WATERLOGGED, true), UPDATE_ALL);
+                    level.scheduleTick(pos, Fluids.WATER, Fluids.WATER.getTickDelay(level));
+                    break;
+                }
             }
         }
-        if (level.getBlockEntity(pos) instanceof VoxelBlockEntity be) be.markWaterChecked();
+        VoxelStore.dismiss(level, pos);
+    }
+
+    @Override
+    protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean movedByPiston) {
+        if (!state.is(newState.getBlock())) VoxelStore.remove(level, pos, true);
+        super.onRemove(state, level, pos, newState, movedByPiston);
     }
 
     /**
@@ -70,8 +80,9 @@ public class VoxelBlock extends Block implements EntityBlock, SimpleWaterloggedB
      */
     public static boolean faceMask(BlockGetter level, BlockPos pos, BlockState state, Direction d, long[] out, int off) {
         if (state.getBlock() instanceof VoxelBlock) {
-            if (!(level.getBlockEntity(pos) instanceof VoxelBlockEntity be)) return false;
-            System.arraycopy(be.faces(), d.ordinal() * 4, out, off, 4);
+            VoxelData data = VoxelStore.data(level, pos);
+            if (data == null) return false;
+            System.arraycopy(data.faces(), d.ordinal() * 4, out, off, 4);
             return true;
         }
         VoxelShape s = state.getCollisionShape(level, pos);
@@ -94,19 +105,26 @@ public class VoxelBlock extends Block implements EntityBlock, SimpleWaterloggedB
         return base.get();
     }
 
+    /** The base material's soil, and only where the centre of the block actually has ground to stand on. */
     @Override
-    public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
-        return new VoxelBlockEntity(pos, state);
+    public TriState canSustainPlant(BlockState state, BlockGetter level, BlockPos pos, Direction facing, BlockState plant) {
+        return PlantSeat.sustain(state, level, pos, facing, plant);
+    }
+
+    private static VoxelData content(BlockGetter level, BlockPos pos) {
+        return VoxelStore.data(level, pos);
     }
 
     private static VoxelShape exact(BlockGetter level, BlockPos pos) {
-        return level.getBlockEntity(pos) instanceof VoxelBlockEntity be ? be.shape() : Shapes.block();
+        VoxelData data = content(level, pos);
+        return data == null ? Shapes.block() : data.shape();
     }
 
     /** Outline: bounding box of the content (an exact 1/16 outline would be a mess of lines). */
     @Override
     protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext ctx) {
-        return level.getBlockEntity(pos) instanceof VoxelBlockEntity be ? be.outline() : Shapes.block();
+        VoxelData data = content(level, pos);
+        return data == null ? Shapes.block() : data.outline();
     }
 
     @Override
@@ -114,14 +132,20 @@ public class VoxelBlock extends Block implements EntityBlock, SimpleWaterloggedB
         return exact(level, pos);
     }
 
+    /** The full-cube test used to build a 16³ shape. Missing content stays "full", matching {@link #exact}. */
     @Override
-    protected VoxelShape getBlockSupportShape(BlockState state, BlockGetter level, BlockPos pos) {
-        return exact(level, pos);
+    protected boolean isCollisionShapeFullBlock(BlockState state, BlockGetter level, BlockPos pos) {
+        VoxelData data = content(level, pos);
+        return data == null || data.isSolidCube();
     }
 
+    /**
+     * Same box as the outline. A visual raycast used to build the exact 16³ shape, which was then kept for every
+     * content the player had looked toward.
+     */
     @Override
     protected VoxelShape getVisualShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext ctx) {
-        return exact(level, pos);
+        return getShape(state, level, pos, ctx);
     }
 
     @Override

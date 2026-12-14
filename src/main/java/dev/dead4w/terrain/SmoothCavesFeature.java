@@ -1,7 +1,6 @@
 package dev.dead4w.terrain;
 
 import dev.dead4w.terrain.block.VoxelBlock;
-import dev.dead4w.terrain.block.VoxelBlockEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.FluidTags;
@@ -26,6 +25,7 @@ import net.minecraft.world.level.levelgen.synth.SimplexNoise;
  * solid and open meet. Inside a block the density is interpolated trilinearly; sub-voxels above 1/2 are solid.
  * Solid blocks are cut down to that surface, open blocks (air, water, plants) next to terrain are filled up to it.
  * Corners depend only on world coordinates and original blocks (fill voxels count as open), so chunk seams match.
+ * Blocks inside a structure piece are left whole, and a piece's roof does not count as the ground.
  */
 public final class SmoothCavesFeature extends Feature<NoneFeatureConfiguration> {
     /** Blocks below the original ground (ocean floor heightmap) left to the surface smoothing. */
@@ -53,12 +53,14 @@ public final class SmoothCavesFeature extends Feature<NoneFeatureConfiguration> 
         int bx = cp.getMinBlockX(), bz = cp.getMinBlockZ();
         ChunkAccess chunk = level.getChunk(cp.x, cp.z);
         BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
+        StructurePieces pieces = StructurePieces.collect(level, cp);
 
         int minY = level.getMinBuildHeight() + 1, maxY = minY;
         int[] limit = new int[256];
         for (int lx = 0; lx < 16; lx++)
             for (int lz = 0; lz < 16; lz++) {
-                int l = level.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, bx + lx, bz + lz) - SURFACE_GAP;
+                int x = bx + lx, z = bz + lz;
+                int l = pieces.floor(level, x, z, level.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x, z), p) - SURFACE_GAP;
                 limit[lx | lz << 4] = l;
                 maxY = Math.max(maxY, l);
             }
@@ -107,6 +109,7 @@ public final class SmoothCavesFeature extends Feature<NoneFeatureConfiguration> 
                         if (c[n] > 0.5f) above++;
                     }
                     if (solid ? above == 8 : above == 0) continue;
+                    if (pieces.contains(bx + lx, y, bz + lz)) continue;
                     p.set(bx + lx, y, bz + lz);
                     BlockState here = chunk.getBlockState(p);
                     VoxelBlock vb;
@@ -133,7 +136,7 @@ public final class SmoothCavesFeature extends Feature<NoneFeatureConfiguration> 
     /** Original solidity: fill voxels were open, cut voxels were solid; air, fluids and plants are open. */
     private static byte occupancy(WorldGenLevel level, BlockPos p, BlockState s) {
         if (s.getBlock() instanceof VoxelBlock)
-            return level.getBlockEntity(p) instanceof VoxelBlockEntity be && be.isFill() ? OPEN : SOLID;
+            return VoxelStore.isFill(level, p) ? OPEN : SOLID;
         if (s.isAir() || !s.getFluidState().isEmpty() || Voxels.isPlant(s)) return OPEN;
         return SOLID;
     }
