@@ -145,7 +145,7 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
                     if (y < gh) {
                         if (VoxelBits.isFull(bits)) continue;
                         if (VoxelBits.isEmpty(bits)) {
-                            clear(level, chunk, p);
+                            clear(level, chunk, p, true);
                             written++;
                             continue;
                         }
@@ -157,6 +157,12 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
                         written++;
                     } else {
                         if (VoxelBits.isEmpty(bits)) break;
+                        // The ice sheet and the sea stay whole. A partial block here is terrain pixels where the ice was.
+                        BlockState here = chunk.getBlockState(p);
+                        if (here.is(Blocks.ICE) || here.is(Blocks.FROSTED_ICE)
+                                || here.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock
+                                && here.getFluidState().is(FluidTags.WATER))
+                            break;
                         put(level, chunk, p, topVb, bits, true);
                         written++;
                     }
@@ -249,12 +255,25 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
 
     /** A terrain block cut away completely: water when a water source touches it, air otherwise. */
     static void clear(WorldGenLevel level, ChunkAccess chunk, BlockPos pos) {
+        clear(level, chunk, pos, false);
+    }
+
+    /**
+     * {@code shore}: a surface cut in a cold biome becomes ice instead of a water ditch. The block above has to be
+     * open, so a cut that is still under the sea stays water. Caves do not pass this.
+     */
+    static void clear(WorldGenLevel level, ChunkAccess chunk, BlockPos pos, boolean shore) {
         BlockPos at = pos.immutable();
         boolean wet = wet(level, at);
+        BlockState above = chunk.getBlockState(at.above());
+        boolean open = above.isAir() || above.is(Blocks.ICE) || above.is(Blocks.FROSTED_ICE) || above.is(Blocks.SNOW)
+                || Voxels.isPlant(above);
+        boolean cold = !level.getBiome(at).value().warmEnoughToRain(at);
+        boolean ice = wet && shore && cold && open;
         VoxelStore.remove(chunk, at, false);
         VoxelStore.publish(level.getLevel(), chunk);
-        chunk.setBlockState(at, (wet ? Blocks.WATER : Blocks.AIR).defaultBlockState(), false);
-        if (wet) chunk.markPosForPostprocessing(at);
+        chunk.setBlockState(at, (ice ? Blocks.ICE : wet ? Blocks.WATER : Blocks.AIR).defaultBlockState(), false);
+        if (wet && !ice) chunk.markPosForPostprocessing(at);
     }
 
     /** Air, a plant/snow layer, water, or surface ice a rising slope may replace. */
