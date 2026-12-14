@@ -6,7 +6,7 @@ Java 21, NeoForge 21.1.268, Minecraft 1.21.1.
 ./gradlew build
 ```
 
-Jar: `build/libs/terrain_voxel-0.1.0.jar`.
+Jar: `build/libs/terrain_voxel-0.2.0.jar`.
 
 `./gradlew runClient` starts the client (the run is configured with 8 GB). `./gradlew runData` regenerates models and tags into `src/generated/resources`.
 

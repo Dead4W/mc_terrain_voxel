@@ -54,6 +54,6 @@ Voxels.write(level, pos, Voxels.twin(state), bits);
 ./gradlew build
 ```
 
-Jar: `build/libs/terrain_voxel-0.1.0.jar`.
+Jar: `build/libs/terrain_voxel-0.2.0.jar`.
 
 `./gradlew runClient` starts the client. `./gradlew runData` regenerates models and tags into `src/generated/resources`. `./gradlew runShots` creates a world, writes frames into `docs/screenshots`, and exits. That run is for development only.
