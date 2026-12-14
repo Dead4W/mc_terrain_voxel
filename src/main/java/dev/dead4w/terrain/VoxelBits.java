@@ -99,6 +99,31 @@ public final class VoxelBits {
         return x1 < 0 ? null : new int[]{x0, y0, z0, x1 + 1, y1 + 1, z1 + 1};
     }
 
+    /** {@link #bounds} of coarse content, in sub-voxels, without expanding it. */
+    public static int[] coarseBounds(long[] c) {
+        int x0 = 8, y0 = 8, z0 = 8, x1 = -1, y1 = -1, z1 = -1;
+        for (int cy = 0; cy < COARSE_LONGS; cy++) {
+            long l = c[cy];
+            if (l == 0) continue;
+            y0 = Math.min(y0, cy);
+            y1 = cy;
+            for (int cz = 0; cz < 8; cz++) {
+                int row = (int) (l >>> (8 * cz)) & 0xFF;
+                if (row == 0) continue;
+                z0 = Math.min(z0, cz);
+                z1 = Math.max(z1, cz);
+                x0 = Math.min(x0, Integer.numberOfTrailingZeros(row));
+                x1 = Math.max(x1, 31 - Integer.numberOfLeadingZeros(row));
+            }
+        }
+        return x1 < 0 ? null : new int[]{x0 * 2, y0 * 2, z0 * 2, x1 * 2 + 2, y1 * 2 + 2, z1 * 2 + 2};
+    }
+
+    /** Coarse cell (2×2×2 sub-voxels) set in an 8³ form. */
+    public static void setCoarse(long[] c, int cx, int cy, int cz) {
+        c[cy] |= 1L << (cx | cz << 3);
+    }
+
     public static long[] fromCoarse(long[] c) {
         long[] b = empty();
         for (int i = 0; i < 512; i++) {
