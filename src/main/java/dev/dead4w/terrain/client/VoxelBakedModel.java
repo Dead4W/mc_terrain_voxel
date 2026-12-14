@@ -122,7 +122,8 @@ public final class VoxelBakedModel implements IDynamicBakedModel {
         for (int x = 0; x < 16; x++)
             for (int z = 0; z < 16; z++) {
                 if (data.columnTop(x, z) >= 0) continue;
-                if (!full && under.columnTop(x, z) < 0) continue;
+                // Only where the block below reaches this floor. Otherwise the sheet floats over the slope.
+                if (!full && under.columnTop(x, z) < 15) continue;
                 int bit = x | z << 4;
                 long mask = 1L << (bit & 63);
                 switch (bit >> 6) {
