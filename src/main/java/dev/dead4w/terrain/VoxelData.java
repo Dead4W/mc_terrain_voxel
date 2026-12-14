@@ -39,11 +39,29 @@ public final class VoxelData {
 
     private VoxelData(long[] stored) {
         this.stored = stored;
-        this.hash = Arrays.hashCode(stored);
+        this.hash = hash(stored);
     }
 
-    /** Takes ownership of {@code bits} (16³ form); the caller must not modify it afterwards. */
+    /**
+     * Shapes differ in few bits and in patterns ({@code Arrays.hashCode} folds each long's halves together, so many
+     * collide and the interner walks long chains): mix every long fully.
+     */
+    private static int hash(long[] s) {
+        long h = s.length;
+        for (long l : s) {
+            h = (h ^ l) * 0x9E3779B97F4A7C15L;
+            h ^= h >>> 29;
+        }
+        h *= 0xBF58476D1CE4E5B9L;
+        return (int) (h ^ h >>> 32);
+    }
+
+    /**
+     * Takes ownership of {@code bits}, 16³ form or the 8³ coarse one ({@link VoxelBits#COARSE_LONGS} longs, as
+     * worldgen builds it); the caller must not modify it afterwards.
+     */
     public static VoxelData of(long[] bits) {
+        if (bits.length == VoxelBits.COARSE_LONGS) return POOL.intern(new VoxelData(bits));
         long[] c = VoxelBits.toCoarse(bits);
         return POOL.intern(new VoxelData(c != null ? c : bits));
     }
@@ -106,7 +124,7 @@ public final class VoxelData {
         if (outline != null) return outline;
         synchronized (this) {
             if (outline == null) {
-                int[] bb = VoxelBits.bounds(bits());
+                int[] bb = coarse() ? VoxelBits.coarseBounds(stored) : VoxelBits.bounds(stored);
                 outline = bb == null ? Shapes.block() : Block.box(bb[0], bb[1], bb[2], bb[3], bb[4], bb[5]);
             }
             return outline;

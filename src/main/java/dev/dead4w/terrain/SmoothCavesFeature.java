@@ -1,5 +1,8 @@
 package dev.dead4w.terrain;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import dev.dead4w.terrain.block.VoxelBlock;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -66,42 +69,55 @@ public final class SmoothCavesFeature extends Feature<NoneFeatureConfiguration> 
             }
         if (maxY <= minY) return 0;
 
+        // Reading and working out run on all cores (the features step runs one chunk at a time); only the writes
+        // below are in this thread, in column order.
         // cells x,z in [-1, 16], y in [minY - 1, maxY]
         int cy0 = minY - 1, ch = maxY - cy0 + 1;
         byte[] occ = new byte[18 * 18 * ch];
-        for (int i = 0; i < 18; i++)
-            for (int k = 0; k < 18; k++)
-                for (int j = 0; j < ch; j++) {
-                    p.set(bx + i - 1, cy0 + j, bz + k - 1);
-                    occ[(i * 18 + k) * ch + j] = occupancy(level, p, level.getBlockState(p));
-                }
+        Parallel.forRange(18, 1, (from, to) -> {
+            BlockPos.MutableBlockPos q = new BlockPos.MutableBlockPos();
+            for (int i = from; i < to; i++)
+                for (int k = 0; k < 18; k++)
+                    for (int j = 0; j < ch; j++) {
+                        q.set(bx + i - 1, cy0 + j, bz + k - 1);
+                        occ[(i * 18 + k) * ch + j] = occupancy(level, q, level.getBlockState(q));
+                    }
+        });
 
         // corners x,z in [0, 16], y in [minY, maxY]
         SimplexNoise noise = new SimplexNoise(new LegacyRandomSource(level.getSeed() ^ 0xCA7E5C0FFEEL));
         int kh = maxY - minY + 1;
         float[] dens = new float[17 * 17 * kh];
-        for (int i = 0; i < 17; i++)
-            for (int k = 0; k < 17; k++)
-                for (int j = 0; j < kh; j++) {
-                    int sum = 0;
-                    for (int di = 0; di < 2; di++)
-                        for (int dk = 0; dk < 2; dk++)
-                            for (int dj = 0; dj < 2; dj++) sum += occ[((i + di) * 18 + k + dk) * ch + j + dj];
-                    float d = sum / 8f;
-                    if (sum > 0 && sum < 8) {
-                        double x = bx + i, y = minY + j, z = bz + k;
-                        d += AMP_1 * (float) noise.getValue(x / SCALE_1, y / SCALE_1, z / SCALE_1)
-                                + AMP_2 * (float) noise.getValue(x / SCALE_2 + 71.3, y / SCALE_2, z / SCALE_2 - 71.3);
+        final int fMinY = minY;
+        Parallel.forRange(17, 1, (from, to) -> {
+            for (int i = from; i < to; i++)
+                for (int k = 0; k < 17; k++)
+                    for (int j = 0; j < kh; j++) {
+                        int sum = 0;
+                        for (int di = 0; di < 2; di++)
+                            for (int dk = 0; dk < 2; dk++)
+                                for (int dj = 0; dj < 2; dj++) sum += occ[((i + di) * 18 + k + dk) * ch + j + dj];
+                        float d = sum / 8f;
+                        if (sum > 0 && sum < 8) {
+                            double x = bx + i, y = fMinY + j, z = bz + k;
+                            d += AMP_1 * (float) noise.getValue(x / SCALE_1, y / SCALE_1, z / SCALE_1)
+                                    + AMP_2 * (float) noise.getValue(x / SCALE_2 + 71.3, y / SCALE_2, z / SCALE_2 - 71.3);
+                        }
+                        dens[(i * 17 + k) * kh + j] = d;
                     }
-                    dens[(i * 17 + k) * kh + j] = d;
-                }
+        });
 
-        int written = 0;
-        float[] c = new float[8];
-        for (int lx = 0; lx < 16; lx++)
-            for (int lz = 0; lz < 16; lz++)
-                for (int y = minY; y < limit[lx | lz << 4]; y++) {
-                    int j = y - minY;
+        // what each column gets: worked out from the blocks as generated (the writes come after)
+        @SuppressWarnings("unchecked")
+        List<Change>[] changes = new List[256];
+        Parallel.forRange(256, 8, (from, to) -> {
+            BlockPos.MutableBlockPos q = new BlockPos.MutableBlockPos();
+            float[] c = new float[8];
+            for (int col = from; col < to; col++) {
+                int lx = col & 15, lz = col >> 4;
+                List<Change> out = null;
+                for (int y = fMinY; y < limit[col]; y++) {
+                    int j = y - fMinY;
                     boolean solid = occ[((lx + 1) * 18 + lz + 1) * ch + (y - cy0)] == SOLID;
                     int above = 0;
                     for (int n = 0; n < 8; n++) {
@@ -110,28 +126,43 @@ public final class SmoothCavesFeature extends Feature<NoneFeatureConfiguration> 
                     }
                     if (solid ? above == 8 : above == 0) continue;
                     if (pieces.contains(bx + lx, y, bz + lz)) continue;
-                    p.set(bx + lx, y, bz + lz);
-                    BlockState here = chunk.getBlockState(p);
-                    VoxelBlock vb;
+                    q.set(bx + lx, y, bz + lz);
+                    BlockState here = chunk.getBlockState(q);
+                    // a fill takes the material of its neighbours as they are when it is written (earlier fills
+                    // included): chosen with the writes
+                    VoxelBlock vb = null;
                     if (solid) {
                         if (here.getBlock() instanceof VoxelBlock || (vb = Voxels.twin(here)) == null) continue;
-                    } else {
-                        if (!fillable(here) || (vb = material(level, p)) == null) continue;
-                    }
+                    } else if (!fillable(here)) continue;
                     long[] bits = bits(c);
-                    if (solid) {
-                        if (VoxelBits.isFull(bits)) continue;
-                        if (VoxelBits.isEmpty(bits)) SmoothTerrainFeature.clear(level, chunk, p);
-                        else SmoothTerrainFeature.put(level, chunk, p, vb, bits, false);
-                    } else {
-                        if (VoxelBits.isEmpty(bits)) continue;
-                        SmoothTerrainFeature.put(level, chunk, p, vb, bits, true);
-                    }
+                    if (solid ? VoxelBits.isFull(bits) : VoxelBits.isEmpty(bits)) continue;
+                    if (out == null) out = new ArrayList<>();
+                    out.add(new Change(y, solid, vb, solid && VoxelBits.isEmpty(bits) ? null : bits));
+                }
+                changes[col] = out;
+            }
+        });
+
+        int written = 0;
+        for (int lx = 0; lx < 16; lx++)
+            for (int lz = 0; lz < 16; lz++) {
+                List<Change> list = changes[lx | lz << 4];
+                if (list == null) continue;
+                for (Change ch2 : list) {
+                    p.set(bx + lx, ch2.y, bz + lz);
+                    VoxelBlock vb = ch2.solid ? ch2.vb : material(level, p);
+                    if (vb == null) continue;
+                    if (ch2.bits == null) SmoothTerrainFeature.clear(level, chunk, p);
+                    else SmoothTerrainFeature.put(level, chunk, p, vb, ch2.bits, !ch2.solid);
                     written++;
                     clearPlantsAround(level, p);
                 }
+            }
         return written;
     }
+
+    /** One block a column gets: voxel content, or nothing left ({@code bits} null: cleared); a fill's material comes later. */
+    private record Change(int y, boolean solid, VoxelBlock vb, long[] bits) {}
 
     /** Original solidity: fill voxels were open, cut voxels were solid; air, fluids and plants are open. */
     private static byte occupancy(WorldGenLevel level, BlockPos p, BlockState s) {
@@ -169,21 +200,19 @@ public final class SmoothCavesFeature extends Feature<NoneFeatureConfiguration> 
     }
 
     /**
-     * 1/8-block cells (2×2×2 sub-voxels) where the trilinear density at the cell centre is above 1/2; corners
-     * indexed {@code x | y << 1 | z << 2}.
+     * 1/8-block cells (2×2×2 sub-voxels) where the trilinear density at the cell centre is above 1/2, in the coarse
+     * 8³ form; corners indexed {@code x | y << 1 | z << 2}.
      */
     private static long[] bits(float[] c) {
         final int q = SmoothTerrainFeature.Q;
-        long[] bits = VoxelBits.empty();
+        long[] bits = new long[VoxelBits.COARSE_LONGS];
         for (int qx = 0; qx < q; qx++)
             for (int qz = 0; qz < q; qz++) {
                 float fx = (qx + 0.5f) / q, fz = (qz + 0.5f) / q;
                 float v0 = Mth.lerp(fz, Mth.lerp(fx, c[0], c[1]), Mth.lerp(fx, c[4], c[5]));
                 float v1 = Mth.lerp(fz, Mth.lerp(fx, c[2], c[3]), Mth.lerp(fx, c[6], c[7]));
                 for (int qy = 0; qy < q; qy++)
-                    if (Mth.lerp((qy + 0.5f) / q, v0, v1) > 0.5f)
-                        for (int n = 0; n < 8; n++)
-                            VoxelBits.set(bits, VoxelBits.idx(qx * 2 + (n & 1), qy * 2 + (n >> 1 & 1), qz * 2 + (n >> 2)));
+                    if (Mth.lerp((qy + 0.5f) / q, v0, v1) > 0.5f) VoxelBits.setCoarse(bits, qx, qy, qz);
             }
         return bits;
     }

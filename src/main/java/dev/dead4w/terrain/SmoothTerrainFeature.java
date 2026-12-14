@@ -96,99 +96,123 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
         chunk.setData(TerrainAttachments.ORIGINAL_GROUND, own);
         Field f = new Field(noise, g, rock, bx - M, bz - M);
 
-        int written = 0;
-        float[] hs = new float[256];
-        boolean[] changed = new boolean[256];
+        // the columns to smooth (a cheap test, reading the chunk) ...
+        int[] cols = new int[256];
+        int count = 0;
         for (int lx = 0; lx < 16; lx++)
             for (int lz = 0; lz < 16; lz++) {
                 int gh = g[lx + M][lz + M];
                 int x = bx + lx, z = bz + lz;
                 if (gh == NONE || flat(g, lx + M, lz + M) && !f.mayHavePatch(x + 0.5f, z + 0.5f)) continue;
                 BlockState ground = chunk.getBlockState(p.set(x, gh - 1, z));
-                VoxelBlock topVb = Voxels.twin(ground);
-                if (topVb == null || ground.getBlock() instanceof VoxelBlock) continue;
-                int cut = 1, fill = 0;
-                while (cut < CUT_DEPTH && cuttable(chunk.getBlockState(p.set(x, gh - 1 - cut, z)))) cut++;
-                while (fill < FILL_HEIGHT && open(chunk.getBlockState(p.set(x, gh + fill, z)))) fill++;
-                boolean any = false;
+                if (Voxels.twin(ground) == null || ground.getBlock() instanceof VoxelBlock) continue;
+                cols[count++] = lx | lz << 4;
+            }
+        // ... then their new surface, a pure function of the height field: worked out on all cores (the features
+        // step runs one chunk at a time, so this is most of a chunk's wait otherwise)
+        float[][] heights = new float[256][];
+        Parallel.forRange(count, 4, (from, to) -> {
+            for (int c = from; c < to; c++) {
+                int col = cols[c], lx = col & 15, lz = col >> 4;
+                float[] h = new float[Q * Q];
+                for (int qx = 0; qx < Q; qx++)
+                    for (int qz = 0; qz < Q; qz++)
+                        h[qx | qz << 3] = f.height(bx + lx + (qx + 0.5f) / Q, bz + lz + (qz + 0.5f) / Q);
+                heights[col] = h;
+            }
+        });
+
+        int written = 0;
+        boolean[] changed = new boolean[256];
+        for (int c = 0; c < count; c++) {
+            int col = cols[c], lx = col & 15, lz = col >> 4;
+            int gh = g[lx + M][lz + M];
+            int x = bx + lx, z = bz + lz;
+            BlockState ground = chunk.getBlockState(p.set(x, gh - 1, z));
+            VoxelBlock topVb = Voxels.twin(ground);
+            int cut = 1, fill = 0;
+            while (cut < CUT_DEPTH && cuttable(chunk.getBlockState(p.set(x, gh - 1 - cut, z)))) cut++;
+            while (fill < FILL_HEIGHT && open(chunk.getBlockState(p.set(x, gh + fill, z)))) fill++;
+            // heights of the 1/Q cells (each 2×2 sub-voxel columns)
+            float[] hq = heights[col];
+            boolean any = false;
+            for (int i = 0; i < Q * Q; i++) {
+                float h = hq[i];
+                hq[i] = h = Float.isNaN(h) ? gh : Math.round(Mth.clamp(h, gh - cut, gh + fill) * Q) / (float) Q;
+                any |= h != gh;
+            }
+            if (!any) continue;
+            changed[lx | lz << 4] = true;
+            BlockState[] plants = null;
+            int plantCount = 0;
+            for (int n = 0; n < 4; n++) {
+                BlockState s = chunk.getBlockState(p.set(x, gh + n, z));
+                if (!s.getFluidState().isEmpty() || !PlantSeat.standing(s)) break;
+                if (plants == null) plants = new BlockState[4];
+                plants[plantCount++] = s;
+            }
+            for (int y = gh - cut; y < gh + fill; y++) {
+                // heights are whole 1/Q steps over 2×2 sub-voxel columns: the block is coarse (8³) content,
+                // built as such (one long per cell layer)
+                long[] bits = new long[VoxelBits.COARSE_LONGS];
                 for (int qx = 0; qx < Q; qx++)
                     for (int qz = 0; qz < Q; qz++) {
-                        float h = f.height(x + (qx + 0.5f) / Q, z + (qz + 0.5f) / Q);
-                        h = Float.isNaN(h) ? gh : Math.round(Mth.clamp(h, gh - cut, gh + fill) * Q) / (float) Q;
-                        any |= h != gh;
-                        for (int sx = qx * 2; sx < qx * 2 + 2; sx++)
-                            for (int sz = qz * 2; sz < qz * 2 + 2; sz++) hs[sx | sz << 4] = h;
+                        int t = Math.min(Q, Math.round((hq[qx | qz << 3] - y) * Q));
+                        for (int cy = 0; cy < t; cy++) bits[cy] |= 1L << (qx | qz << 3);
                     }
-                if (!any) continue;
-                changed[lx | lz << 4] = true;
-                BlockState[] plants = null;
-                int plantCount = 0;
-                for (int n = 0; n < 4; n++) {
-                    BlockState s = chunk.getBlockState(p.set(x, gh + n, z));
-                    if (!s.getFluidState().isEmpty() || !PlantSeat.standing(s)) break;
-                    if (plants == null) plants = new BlockState[4];
-                    plants[plantCount++] = s;
+                p.set(x, y, z);
+                // A buried piece (trail ruins, a cellar) can sit inside the cut. Leave it whole.
+                if (pieces.contains(x, y, z)) {
+                    if (y >= gh && VoxelBits.isEmpty(bits)) break;
+                    continue;
                 }
-                for (int y = gh - cut; y < gh + fill; y++) {
-                    long[] bits = VoxelBits.empty();
-                    for (int sx = 0; sx < 16; sx++)
-                        for (int sz = 0; sz < 16; sz++) {
-                            int t = Math.min(16, Math.round((hs[sx | sz << 4] - y) * 16));
-                            for (int sy = 0; sy < t; sy++) VoxelBits.set(bits, VoxelBits.idx(sx, sy, sz));
-                        }
-                    p.set(x, y, z);
-                    // A buried piece (trail ruins, a cellar) can sit inside the cut. Leave it whole.
-                    if (pieces.contains(x, y, z)) {
-                        if (y >= gh && VoxelBits.isEmpty(bits)) break;
+                if (y < gh) {
+                    if (VoxelBits.isFull(bits)) continue;
+                    if (VoxelBits.isEmpty(bits)) {
+                        clear(level, chunk, p, true);
+                        written++;
                         continue;
                     }
-                    if (y < gh) {
-                        if (VoxelBits.isFull(bits)) continue;
-                        if (VoxelBits.isEmpty(bits)) {
-                            clear(level, chunk, p, true);
-                            written++;
-                            continue;
-                        }
-                        BlockState here = chunk.getBlockState(p);
-                        // grass/podzol/mycelium stays on top when the dirt under it becomes the surface
-                        VoxelBlock vb = y < gh - 1 && here.is(Blocks.DIRT) && ground.getBlock() instanceof SnowyDirtBlock
-                                ? topVb : Voxels.twin(here);
-                        put(level, chunk, p, vb, bits, false);
-                        written++;
-                    } else {
-                        if (VoxelBits.isEmpty(bits)) break;
-                        // The ice sheet and the sea stay whole. A partial block here is terrain pixels where the ice was.
-                        BlockState here = chunk.getBlockState(p);
-                        if (here.is(Blocks.ICE) || here.is(Blocks.FROSTED_ICE)
-                                || here.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock
-                                && here.getFluidState().is(FluidTags.WATER))
-                            break;
-                        put(level, chunk, p, topVb, bits, true);
-                        written++;
-                    }
+                    BlockState here = chunk.getBlockState(p);
+                    // grass/podzol/mycelium stays on top when the dirt under it becomes the surface
+                    VoxelBlock vb = y < gh - 1 && here.is(Blocks.DIRT) && ground.getBlock() instanceof SnowyDirtBlock
+                            ? topVb : Voxels.twin(here);
+                    put(level, chunk, p, vb, bits, false);
+                    written++;
+                } else {
+                    if (VoxelBits.isEmpty(bits)) break;
+                    // The ice sheet and the sea stay whole. A partial block here is terrain pixels where the ice was.
+                    BlockState here = chunk.getBlockState(p);
+                    if (here.is(Blocks.ICE) || here.is(Blocks.FROSTED_ICE)
+                            || here.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock
+                            && here.getFluidState().is(FluidTags.WATER))
+                        break;
+                    put(level, chunk, p, topVb, bits, true);
+                    written++;
                 }
-                // The old plant can sit several blocks above the new surface, with air in between.
-                // Stop at the first non-plant and that plant is left floating.
-                int seat = Mth.ceil(hs[8 | 8 << 4] - 1.0e-3f);
-                for (int y = Math.min(seat, gh); y <= Math.max(seat, gh) + 3; y++) {
-                    if (pieces.contains(x, y, z)) continue;
-                    BlockState s = chunk.getBlockState(p.set(x, y, z));
-                    if (!s.getFluidState().isEmpty() || !Voxels.isPlant(s)) continue;
-                    chunk.setBlockState(p, Blocks.AIR.defaultBlockState(), false);
-                }
-                if (plantCount > 0) {
-                    BlockPos soilPos = p.set(x, seat - 1, z).immutable();
-                    BlockState soil = chunk.getBlockState(soilPos);
-                    if (PlantSeat.allows(soil, plants[0], level, soilPos)) {
-                        for (int n = 0; n < plantCount; n++) {
-                            p.set(x, seat + n, z);
-                            BlockState here = chunk.getBlockState(p);
-                            if (!here.isAir() && !Voxels.isPlant(here)) break;
-                            chunk.setBlockState(p, plants[n], false);
-                        }
+            }
+            // The old plant can sit several blocks above the new surface, with air in between.
+            // Stop at the first non-plant and that plant is left floating.
+            int seat = Mth.ceil(hq[Q / 2 | Q / 2 << 3] - 1.0e-3f);
+            for (int y = Math.min(seat, gh); y <= Math.max(seat, gh) + 3; y++) {
+                if (pieces.contains(x, y, z)) continue;
+                BlockState s = chunk.getBlockState(p.set(x, y, z));
+                if (!s.getFluidState().isEmpty() || !Voxels.isPlant(s)) continue;
+                chunk.setBlockState(p, Blocks.AIR.defaultBlockState(), false);
+            }
+            if (plantCount > 0) {
+                BlockPos soilPos = p.set(x, seat - 1, z).immutable();
+                BlockState soil = chunk.getBlockState(soilPos);
+                if (PlantSeat.allows(soil, plants[0], level, soilPos)) {
+                    for (int n = 0; n < plantCount; n++) {
+                        p.set(x, seat + n, z);
+                        BlockState here = chunk.getBlockState(p);
+                        if (!here.isAir() && !Voxels.isPlant(here)) break;
+                        chunk.setBlockState(p, plants[n], false);
                     }
                 }
             }
+        }
         // Snow and ice were placed on the original surface, before this feature. Changed columns get them again.
         for (int lx = 0; lx < 16; lx++)
             for (int lz = 0; lz < 16; lz++) {
