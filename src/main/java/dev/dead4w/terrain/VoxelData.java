@@ -1,5 +1,8 @@
 package dev.dead4w.terrain;
 
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
+import com.google.common.cache.CacheStats;
 import com.google.common.collect.Interner;
 import com.google.common.collect.Interners;
 import net.minecraft.world.level.block.Block;
@@ -7,25 +10,32 @@ import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 import java.util.Arrays;
-import java.util.function.Function;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Immutable, interned content of a voxel block: worldgen repeats the same shapes a lot, so block entities with equal
- * content share one instance together with everything derived from it (shapes, face masks, client meshes).
+ * Immutable, interned content of a voxel block. Equal shapes share one instance, including face masks and the
+ * outline. The exact collision shape is kept in a bounded cache and rebuilt when something touches the block again.
  * Stored in the 8³ form ({@link VoxelBits#toCoarse}) when possible, otherwise as the full 16³ bitset.
  */
 public final class VoxelData {
     private static final Interner<VoxelData> POOL = Interners.newWeakInterner();
-    private static final Object[] NO_MESHES = new Object[0];
+    /** Exact collision shapes are ~1 KB each and used to be kept for every live content. */
+    private static final int SHAPE_CAP = 16_384;
+    private static final Cache<VoxelData, VoxelShape> SHAPES = CacheBuilder.newBuilder()
+            .maximumSize(SHAPE_CAP)
+            .expireAfterAccess(20, TimeUnit.SECONDS)
+            .recordStats()
+            .build();
+    private static final AtomicLong SHAPE_BUILDS = new AtomicLong();
 
     public static final VoxelData FULL = of(VoxelBits.full());
 
     private final long[] stored;
     private final int hash;
     private volatile long[] faces;
-    private volatile VoxelShape shape, outline;
-    /** Client meshes as (model, mesh) pairs: the same content is rendered by every voxel material. */
-    private volatile Object[] meshes = NO_MESHES;
+    private volatile VoxelShape outline;
 
     private VoxelData(long[] stored) {
         this.stored = stored;
@@ -53,6 +63,29 @@ public final class VoxelData {
         return stored.length == VoxelBits.COARSE_LONGS;
     }
 
+    /** Every sub-voxel set, in either stored form. Does not expand coarse content. */
+    public boolean isSolidCube() {
+        for (long l : stored) if (l != -1L) return false;
+        return true;
+    }
+
+    /** Highest solid sub-voxel in column {@code (x, z)}, or -1. Coarse cells count as their top sub-voxel. */
+    public int columnTop(int x, int z) {
+        if (coarse()) {
+            int cx = x >> 1, cz = z >> 1;
+            for (int cy = 7; cy >= 0; cy--) {
+                int i = cx | cz << 3 | cy << 6;
+                if ((stored[i >>> 6] >>> (i & 63) & 1L) != 0) return cy * 2 + 1;
+            }
+            return -1;
+        }
+        for (int y = 15; y >= 0; y--) {
+            int i = VoxelBits.idx(x, y, z);
+            if ((stored[i >>> 6] >>> (i & 63) & 1L) != 0) return y;
+        }
+        return -1;
+    }
+
     /** 16³ bitset: a fresh array for coarse content, otherwise the live one; do not modify. */
     public long[] bits() {
         return coarse() ? VoxelBits.fromCoarse(stored) : stored;
@@ -61,52 +94,49 @@ public final class VoxelData {
     /** Face masks of all six sides, see {@link VoxelBits#faces}; live array, do not modify. */
     public long[] faces() {
         long[] f = faces;
-        if (f == null) faces = f = VoxelBits.faces(bits());
-        return f;
+        if (f != null) return f;
+        synchronized (this) {
+            if (faces == null) faces = VoxelBits.faces(bits());
+            return faces;
+        }
     }
 
     /** Bounding box of the content (outline, lighting); full block when empty. Cheap: no exact shape is built. */
     public VoxelShape outline() {
-        VoxelShape s = outline;
-        if (s == null) {
-            int[] bb = VoxelBits.bounds(bits());
-            outline = s = bb == null ? Shapes.block() : Block.box(bb[0], bb[1], bb[2], bb[3], bb[4], bb[5]);
-        }
-        return s;
-    }
-
-    /** Exact collision shape. */
-    public VoxelShape shape() {
-        VoxelShape s = shape;
-        if (s == null) shape = s = VoxelBits.toShape(bits());
-        return s;
-    }
-
-    /** Client mesh of this content for {@code model}, built once and shared by all block entities. */
-    @SuppressWarnings("unchecked")
-    public <M> M mesh(Object model, Function<long[], M> build) {
-        Object[] m = meshes;
-        for (int i = 0; i < m.length; i += 2) if (m[i] == model) return (M) m[i + 1];
-        M mesh = build.apply(bits());
+        if (outline != null) return outline;
         synchronized (this) {
-            Object[] cur = meshes;
-            for (int i = 0; i < cur.length; i += 2) if (cur[i] == model) return (M) cur[i + 1];
-            Object[] next = Arrays.copyOf(cur, cur.length + 2);
-            next[cur.length] = model;
-            next[cur.length + 1] = mesh;
-            meshes = next;
+            if (outline == null) {
+                int[] bb = VoxelBits.bounds(bits());
+                outline = bb == null ? Shapes.block() : Block.box(bb[0], bb[1], bb[2], bb[3], bb[4], bb[5]);
+            }
+            return outline;
         }
-        return mesh;
     }
 
-    /** Approximate retained size of the content and its caches, in bytes (benchmark stat). */
-    public long bytes() {
-        long n = 48 + 16 + stored.length * 8L;
-        if (faces != null) n += 16 + 24 * 8;
-        if (outline != null) n += 160;
-        if (shape != null) n += 600;
-        return n;
+    /** Exact collision shape. Shared for a while, then dropped: only blocks something is touching need one. */
+    public VoxelShape shape() {
+        try {
+            return SHAPES.get(this, this::buildShape);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException re) throw re;
+            throw new IllegalStateException(cause);
+        }
     }
+
+    private VoxelShape buildShape() {
+        SHAPE_BUILDS.incrementAndGet();
+        return VoxelBits.toShape(bits());
+    }
+
+    /** Collision-shape cache, for {@link MemoryProfiler}. */
+    public static Pool pool() {
+        SHAPES.cleanUp();
+        CacheStats stats = SHAPES.stats();
+        return new Pool(SHAPES.size(), SHAPE_CAP, SHAPE_BUILDS.get(), stats.hitCount(), stats.missCount(), stats.evictionCount());
+    }
+
+    public record Pool(long shapes, long shapeCap, long shapeBuilds, long shapeHits, long shapeMisses, long shapeEvictions) {}
 
     @Override
     public boolean equals(Object o) {

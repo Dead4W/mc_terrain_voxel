@@ -1,7 +1,6 @@
 package dev.dead4w.terrain;
 
 import dev.dead4w.terrain.block.VoxelBlock;
-import dev.dead4w.terrain.block.VoxelBlockEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -49,7 +48,7 @@ public final class Voxels {
         return twin(state) != null;
     }
 
-    /** Grass, flowers, saplings, bushes, cane, cactus, snow layers: nothing of this may stand on a voxel surface. */
+    /** Grass, flowers, saplings, bushes, cane, cactus, snow layers. */
     public static boolean isPlant(BlockState state) {
         Block block = state.getBlock();
         if (state.isAir() || block instanceof LiquidBlock) return false;
@@ -64,8 +63,10 @@ public final class Voxels {
 
     /** Content of a terrain block (a copy; full for the base block). */
     public static long[] read(BlockGetter level, BlockPos pos, BlockState state) {
-        if (state.getBlock() instanceof VoxelBlock && level.getBlockEntity(pos) instanceof VoxelBlockEntity be)
-            return be.bits().clone();
+        if (state.getBlock() instanceof VoxelBlock) {
+            VoxelData data = VoxelStore.data(level, pos);
+            if (data != null) return data.bits().clone();
+        }
         return VoxelBits.full();
     }
 
@@ -82,10 +83,11 @@ public final class Voxels {
         boolean wet = false;
         for (Direction direction : Direction.values())
             if (direction != Direction.DOWN && level.getFluidState(pos.relative(direction)).is(FluidTags.WATER)) wet = true;
+        boolean fill = VoxelStore.isFill(level, pos);
         BlockState current = level.getBlockState(pos);
         if (!current.is(voxel) || current.getValue(VoxelBlock.WATERLOGGED) != wet)
             level.setBlock(pos, voxel.defaultBlockState().setValue(VoxelBlock.WATERLOGGED, wet), Block.UPDATE_ALL);
-        if (level.getBlockEntity(pos) instanceof VoxelBlockEntity be) be.setBits(bits);
+        VoxelStore.put(level.getChunk(pos), pos, bits, fill, false, true);
         breakPlantsAbove(level, pos);
     }
 }

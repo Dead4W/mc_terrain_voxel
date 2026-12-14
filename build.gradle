@@ -32,7 +32,12 @@ neoForge {
     runs {
         client {
             client()
-            jvmArgument '-Xmx8G'
+            // Heap cap. GC log, native-memory tracking and a JFR recording (old objects + allocations)
+            // are written under run/profile so a session can be compared after it exits.
+            jvmArgument '-Xmx16G'
+            jvmArgument '-XX:NativeMemoryTracking=summary'
+            jvmArgument '-Xlog:gc*:file=profile/gc.log:time,uptime,level,tags:filecount=4,filesize=16M'
+            jvmArgument "-XX:StartFlightRecording=name=terrain,disk=true,dumponexit=true,maxage=15m,maxsize=256m,filename=profile/terrain-mem-${new Date().format('yyyyMMdd-HHmmss')}.jfr,settings=profile"
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
 

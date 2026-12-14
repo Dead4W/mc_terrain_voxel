@@ -20,6 +20,7 @@ public final class TerrainVoxel {
         // LOWEST: other mods register their base blocks (and call VoxelMaterials.add) first.
         modBus.addListener(EventPriority.LOWEST, TerrainBlocks::register);
         if (FMLEnvironment.dist.isClient()) dev.dead4w.terrain.client.TerrainClient.init(modBus);
+        MemoryProfiler.start();
         modBus.addListener(TerrainDataGen::gather);
     }
 

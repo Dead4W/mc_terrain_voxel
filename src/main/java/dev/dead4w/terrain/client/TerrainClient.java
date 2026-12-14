@@ -25,6 +25,7 @@ public final class TerrainClient {
 
     private static void models(ModelEvent.ModifyBakingResult event) {
         var atlas = InventoryMenu.BLOCK_ATLAS;
+        var snow = sprite(event, atlas, "minecraft:block/snow");
         var materials = VoxelMaterials.all();
         for (int i = 0; i < materials.size() && i < TerrainBlocks.VOXEL.size(); i++) {
             VoxelMaterials.Material material = materials.get(i);
@@ -36,7 +37,8 @@ public final class TerrainClient {
                 var loc = BlockModelShaper.stateToModelLocation(state);
                 var original = event.getModels().get(loc);
                 if (original == null) continue;
-                event.getModels().put(loc, new VoxelBakedModel(original, top, side, bottom, material.tintTop()));
+                boolean wrapTop = material.side().endsWith("_side");
+                event.getModels().put(loc, new VoxelBakedModel(original, top, side, bottom, snow, material.tintTop(), wrapTop));
             }
         }
     }

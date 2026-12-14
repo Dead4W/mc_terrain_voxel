@@ -1,13 +1,11 @@
 package dev.dead4w.terrain;
 
 import dev.dead4w.terrain.block.VoxelBlock;
-import dev.dead4w.terrain.block.VoxelBlockEntity;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.neoforged.neoforge.registries.RegisterEvent;
 
@@ -19,7 +17,6 @@ import java.util.function.Supplier;
 public final class TerrainBlocks {
     /** Twins in {@link VoxelMaterials#all()} order. Filled while blocks are registered. */
     public static final List<VoxelBlock> VOXEL = new ArrayList<>();
-    public static Supplier<BlockEntityType<VoxelBlockEntity>> VOXEL_BE;
 
     private TerrainBlocks() {}
 
@@ -48,14 +45,6 @@ public final class TerrainBlocks {
                 if (BuiltInRegistries.BLOCK.get(id) instanceof VoxelBlock voxel) VOXEL.add(voxel);
             }
             TerrainVoxel.LOG.info("Registered {} voxel blocks", VOXEL.size());
-        }
-        if (event.getRegistryKey().equals(Registries.BLOCK_ENTITY_TYPE)) {
-            event.register(Registries.BLOCK_ENTITY_TYPE, TerrainVoxel.id("voxel"), () -> {
-                BlockEntityType<VoxelBlockEntity> type = BlockEntityType.Builder.of(
-                        VoxelBlockEntity::new, VOXEL.toArray(Block[]::new)).build(null);
-                VOXEL_BE = () -> type;
-                return type;
-            });
         }
     }
 }
