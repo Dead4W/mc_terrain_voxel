@@ -200,6 +200,20 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
                 if (!s.getFluidState().isEmpty() || !Voxels.isPlant(s)) continue;
                 chunk.setBlockState(p, Blocks.AIR.defaultBlockState(), false);
             }
+            // Water plants keep their old block. Over the new floor they now stand on voxel ground; where the floor
+            // went down under them they would break on their first update and drop as items, so the sea fills in now.
+            for (int y = gh - cut; y <= gh + fill + 1; y++) {
+                if (!PlantSeat.aquatic(chunk.getBlockState(p.set(x, y, z)))) continue;
+                BlockPos soilPos = p.set(x, y - 1, z).immutable();
+                if (!PlantSeat.seats(chunk.getBlockState(soilPos), level, soilPos)) {
+                    for (int yy = y; yy < y + 32; yy++) {
+                        BlockState s = chunk.getBlockState(p.set(x, yy, z));
+                        if (!PlantSeat.aquatic(s)) break;
+                        chunk.setBlockState(p, s.getFluidState().createLegacyBlock(), false);
+                    }
+                }
+                break;
+            }
             if (plantCount > 0) {
                 BlockPos soilPos = p.set(x, seat - 1, z).immutable();
                 BlockState soil = chunk.getBlockState(soilPos);
@@ -266,6 +280,23 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
         return false;
     }
 
+    /**
+     * Water at {@code at} has somewhere to go: air, a plant or flowing water below it or beside it. Only then is it
+     * marked for post-processing. Every mark is a fluid tick run at once on the server thread when the chunk starts
+     * ticking, and on a sea floor nearly all of them sit among sources and change nothing: tens of thousands of
+     * them per view distance stalled the server for seconds. A neighbour cut later becomes water itself.
+     */
+    static boolean flows(BlockGetter level, BlockPos at) {
+        BlockPos.MutableBlockPos n = new BlockPos.MutableBlockPos();
+        for (Direction d : Direction.values()) {
+            if (d == Direction.UP) continue;
+            BlockState s = level.getBlockState(n.setWithOffset(at, d));
+            var f = s.getFluidState();
+            if (f.isEmpty() ? s.isAir() || Voxels.isPlant(s) : f.is(FluidTags.WATER) && !f.isSource()) return true;
+        }
+        return false;
+    }
+
     /** Writes a voxel block; it is waterlogged when a water source touches it from above or the side. */
     static void put(WorldGenLevel level, ChunkAccess chunk, BlockPos pos, VoxelBlock vb, long[] bits, boolean fill) {
         BlockPos at = pos.immutable();
@@ -274,7 +305,7 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
         chunk.setBlockState(at, state, false);
         VoxelStore.put(chunk, at, bits, fill, !wet, false);
         VoxelStore.publish(level.getLevel(), chunk);
-        if (wet) chunk.markPosForPostprocessing(at);
+        if (wet && flows(level, at)) chunk.markPosForPostprocessing(at);
     }
 
     /** A terrain block cut away completely: water when a water source touches it, air otherwise. */
@@ -297,7 +328,7 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
         VoxelStore.remove(chunk, at, false);
         VoxelStore.publish(level.getLevel(), chunk);
         chunk.setBlockState(at, (ice ? Blocks.ICE : wet ? Blocks.WATER : Blocks.AIR).defaultBlockState(), false);
-        if (wet && !ice) chunk.markPosForPostprocessing(at);
+        if (wet && !ice && flows(level, at)) chunk.markPosForPostprocessing(at);
     }
 
     /** Air, a plant/snow layer, water, or surface ice a rising slope may replace. */

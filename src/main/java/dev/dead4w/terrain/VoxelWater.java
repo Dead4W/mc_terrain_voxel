@@ -6,6 +6,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -27,6 +28,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 @EventBusSubscriber(modid = TerrainVoxel.MOD_ID)
 final class VoxelWater {
     private static final int CHUNKS_PER_TICK = 8;
+    /** Chunks looked at per tick, ready or not: the ones still waiting go back to the end of the queue. */
+    private static final int MAX_SEEN_PER_TICK = 256;
     private static final ConcurrentLinkedQueue<Pending> QUEUE = new ConcurrentLinkedQueue<>();
 
     private VoxelWater() {}
@@ -46,13 +49,25 @@ final class VoxelWater {
         VoxelStore.forget(chunk.getLevel(), chunk.getPos().toLong());
     }
 
+    /**
+     * A chunk is checked once it ticks blocks: then its neighbours are loaded too. The checks read and update blocks
+     * across the chunk edge, and on a chunk at the rim of the loaded area each such read loaded (or generated) the
+     * neighbour on the server thread, whose own load queued the next one: a wave of synchronous chunk generation
+     * running outward from the player, seconds behind on every world start.
+     */
     @SubscribeEvent
     public static void tick(ServerTickEvent.Post event) {
-        for (int n = 0; n < CHUNKS_PER_TICK; n++) {
+        int done = 0;
+        for (int seen = 0; seen < MAX_SEEN_PER_TICK && done < CHUNKS_PER_TICK; seen++) {
             Pending next = QUEUE.poll();
             if (next == null) return;
             ServerLevel level = event.getServer().getLevel(next.dimension);
             if (level == null || !level.hasChunk(next.x, next.z)) continue;
+            if (!level.shouldTickBlocksAt(ChunkPos.asLong(next.x, next.z))) {
+                QUEUE.add(next);
+                continue;
+            }
+            done++;
             ChunkAccess chunk = level.getChunk(next.x, next.z);
             if (chunk instanceof LevelChunk loaded) dropFloating(level, loaded);
             VoxelStore store = chunk.getExistingDataOrNull(TerrainAttachments.VOXELS);
@@ -67,6 +82,7 @@ final class VoxelWater {
     private static void dropFloating(ServerLevel level, LevelChunk chunk) {
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         List<BlockPos> clear = new ArrayList<>();
+        List<BlockState> into = new ArrayList<>();
         List<BlockPos> freeze = new ArrayList<>();
         int x0 = chunk.getPos().getMinBlockX();
         int z0 = chunk.getPos().getMinBlockZ();
@@ -79,10 +95,13 @@ final class VoxelWater {
                     BlockState state = chunk.getBlockState(pos);
                     if (PlantSeat.standing(state) && !PlantSeat.rooted(level, pos, state)) {
                         clear.add(pos.immutable());
+                        // seagrass leaves the sea behind it: air here would drain the ocean into a hole
+                        into.add(state.getFluidState().createLegacyBlock());
                         continue;
                     }
                     if (state.is(Blocks.SNOW) && chunk.getBlockState(pos.below()).getBlock() instanceof VoxelBlock) {
                         clear.add(pos.immutable());
+                        into.add(Blocks.AIR.defaultBlockState());
                         continue;
                     }
                     if (state.getBlock() instanceof VoxelBlock voxel && voxel.base() == Blocks.SNOW_BLOCK)
@@ -91,7 +110,7 @@ final class VoxelWater {
                         freeze.add(pos.immutable());
                 }
             }
-        for (BlockPos at : clear) level.setBlock(at, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+        for (int i = 0; i < clear.size(); i++) level.setBlock(clear.get(i), into.get(i), Block.UPDATE_CLIENTS);
         for (BlockPos at : freeze) level.setBlock(at, Blocks.ICE.defaultBlockState(), Block.UPDATE_CLIENTS);
     }
 

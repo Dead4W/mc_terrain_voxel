@@ -150,6 +150,25 @@ public final class VoxelBits {
         return f;
     }
 
+    /** {@link #faces} of coarse (8³) content, read straight from the cells: no 16³ copy. */
+    public static long[] facesCoarse(long[] c) {
+        long[] f = new long[24];
+        int[] axis = {1, 1, 2, 2, 0, 0}, layer = {0, 7, 0, 7, 0, 7};
+        for (int d = 0; d < 6; d++)
+            for (int ca = 0; ca < 8; ca++)
+                for (int cb = 0; cb < 8; cb++) {
+                    int s = layer[d];
+                    int i = switch (axis[d]) {
+                        case 0 -> s | cb << 3 | ca << 6;  // a = y, b = z
+                        case 1 -> ca | cb << 3 | s << 6;  // a = x, b = z
+                        default -> ca | s << 3 | cb << 6; // a = x, b = y
+                    };
+                    if (!get(c, i)) continue;
+                    for (int n = 0; n < 4; n++) set(f, d * 256 + (ca * 2 + (n & 1)) * N + cb * 2 + (n >> 1));
+                }
+        return f;
+    }
+
     /** Quads the client greedy mesher emits for this content (all exposed faces, block boundary included). */
     public static int greedyQuads(long[] bits) {
         int quads = 0;

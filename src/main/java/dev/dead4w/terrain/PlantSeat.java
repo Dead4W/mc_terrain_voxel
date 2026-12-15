@@ -6,13 +6,16 @@ import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.block.BambooSaplingBlock;
+import net.minecraft.world.level.block.BaseCoralPlantTypeBlock;
 import net.minecraft.world.level.block.BambooStalkBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.BushBlock;
 import net.minecraft.world.level.block.CactusBlock;
 import net.minecraft.world.level.block.DeadBushBlock;
 import net.minecraft.world.level.block.FarmBlock;
+import net.minecraft.world.level.block.GrowingPlantBlock;
 import net.minecraft.world.level.block.SugarCaneBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
@@ -79,15 +82,44 @@ public final class PlantSeat {
         return allows(level.getBlockState(ground), plant, level, ground);
     }
 
+    /**
+     * Kelp, seagrass, sea pickles, coral: plants that live in water. The sea floor is flooded voxel blocks, so
+     * these must not be judged like grass, and vanilla's sturdy-face test fails on every partial block.
+     */
+    public static boolean aquatic(BlockState state) {
+        Block block = state.getBlock();
+        return (block instanceof BushBlock || block instanceof GrowingPlantBlock || block instanceof BaseCoralPlantTypeBlock)
+                && state.getFluidState().is(FluidTags.WATER);
+    }
+
+    /** A voxel block holds a water plant when it has any ground; missing content counts as a full block. */
+    public static boolean holds(BlockGetter level, BlockPos pos) {
+        VoxelData data = VoxelStore.data(level, pos);
+        if (data == null) return true;
+        for (int x = 1; x < 16; x += 4)
+            for (int z = 1; z < 16; z += 4)
+                if (data.columnTop(x, z) >= 0) return true;
+        return data.columnTop(7, 7) >= 0 || data.columnTop(8, 8) >= 0;
+    }
+
+    /** {@code soil} can carry a water plant on its top: ground in a voxel block, a sturdy top otherwise. */
+    public static boolean seats(BlockState soil, BlockGetter level, BlockPos soilPos) {
+        if (soil.getBlock() instanceof VoxelBlock) return holds(level, soilPos);
+        return soil.isFaceSturdy(level, soilPos, Direction.UP);
+    }
+
     /** Whether this voxel block can hold {@code plant} on its upper side. */
     public static TriState sustain(BlockState state, BlockGetter level, BlockPos pos, Direction facing, BlockState plant) {
-        if (facing != Direction.UP || state.getValue(VoxelBlock.WATERLOGGED)) return TriState.FALSE;
+        if (facing != Direction.UP) return TriState.FALSE;
+        if (aquatic(plant)) return holds(level, pos) ? TriState.TRUE : TriState.FALSE;
+        if (state.getValue(VoxelBlock.WATERLOGGED)) return TriState.FALSE;
         if (top(level, pos) < 0) return TriState.FALSE;
         return allows(state, plant, level, pos) ? TriState.TRUE : TriState.FALSE;
     }
 
     /** Soil check used when moving a plant onto the smoothed surface. Full blocks are judged as themselves. */
     public static boolean allows(BlockState soil, BlockState plant, BlockGetter level, BlockPos soilPos) {
+        if (aquatic(plant)) return seats(soil, level, soilPos);
         if (soil.getBlock() instanceof VoxelBlock && (soil.getValue(VoxelBlock.WATERLOGGED) || top(level, soilPos) < 0))
             return false;
         BlockState material = soil.getBlock() instanceof VoxelBlock voxel ? voxel.base().defaultBlockState() : soil;

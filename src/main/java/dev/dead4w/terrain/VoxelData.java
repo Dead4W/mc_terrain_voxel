@@ -114,7 +114,7 @@ public final class VoxelData {
         long[] f = faces;
         if (f != null) return f;
         synchronized (this) {
-            if (faces == null) faces = VoxelBits.faces(bits());
+            if (faces == null) faces = coarse() ? VoxelBits.facesCoarse(stored) : VoxelBits.faces(stored);
             return faces;
         }
     }
