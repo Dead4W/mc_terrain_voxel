@@ -151,7 +151,7 @@ final class VoxelWater {
             }
         if (!changed) return;
         if (VoxelBits.isEmpty(bits)) {
-            level.setBlock(at, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+            level.setBlock(at, chunk.getFluidState(at).createLegacyBlock(), Block.UPDATE_CLIENTS);
             return;
         }
         VoxelStore.put(chunk, at, bits, VoxelStore.isFill(level, at), false, true);
@@ -165,6 +165,7 @@ final class VoxelWater {
         if (level.getBiome(pos).value().warmEnoughToRain(pos)) return false;
         BlockState above = chunk.getBlockState(pos.above());
         // Under water the block is below the sheet, not in it.
+        if (!above.getFluidState().isEmpty()) return false;
         if (!above.isAir() && !above.is(Blocks.SNOW) && !above.is(Blocks.ICE) && !above.is(Blocks.FROSTED_ICE)
                 && !Voxels.isPlant(above))
             return false;

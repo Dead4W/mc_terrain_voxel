@@ -39,7 +39,7 @@ final class WinterCover {
             BlockState state = chunk.getBlockState(p.set(x, y, z));
             if (state.is(Blocks.ICE) || state.is(Blocks.FROSTED_ICE)) {
                 BlockState below = chunk.getBlockState(p.set(x, y - 1, z));
-                if (below.isAir() || Voxels.isPlant(below))
+                if (below.isAir() || below.getFluidState().isEmpty() && Voxels.isPlant(below))
                     chunk.setBlockState(p.set(x, y, z), Blocks.AIR.defaultBlockState(), false);
                 continue;
             }
