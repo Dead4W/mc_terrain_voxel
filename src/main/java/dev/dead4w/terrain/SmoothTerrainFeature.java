@@ -151,7 +151,9 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
                 if (plants == null) plants = new BlockState[4];
                 plants[plantCount++] = s;
             }
-            for (int y = gh - cut; y < gh + fill; y++) {
+            // Cut downwards so each exposed layer sees the water above it. Build fills upwards.
+            for (int layer = 0; layer < cut + fill; layer++) {
+                int y = layer < cut ? gh - 1 - layer : gh + layer - cut;
                 // heights are whole 1/Q steps over 2×2 sub-voxel columns: the block is coarse (8³) content,
                 // built as such (one long per cell layer)
                 long[] bits = new long[VoxelBits.COARSE_LONGS];
@@ -221,7 +223,7 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
                     for (int n = 0; n < plantCount; n++) {
                         p.set(x, seat + n, z);
                         BlockState here = chunk.getBlockState(p);
-                        if (!here.isAir() && !Voxels.isPlant(here)) break;
+                        if (!here.getFluidState().isEmpty() || !here.isAir() && !Voxels.isPlant(here)) break;
                         chunk.setBlockState(p, plants[n], false);
                     }
                 }
@@ -270,8 +272,10 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
         return NONE;
     }
 
-    /** A water source touches the position from above or the side. */
+    /** Keep an existing source, or take water from above or the side. */
     static boolean wet(BlockGetter level, BlockPos at) {
+        var current = level.getFluidState(at);
+        if (current.is(FluidTags.WATER) && current.isSource()) return true;
         for (Direction d : Direction.values()) {
             if (d == Direction.DOWN) continue;
             var f = level.getFluidState(at.relative(d));
@@ -321,8 +325,8 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
         BlockPos at = pos.immutable();
         boolean wet = wet(level, at);
         BlockState above = chunk.getBlockState(at.above());
-        boolean open = above.isAir() || above.is(Blocks.ICE) || above.is(Blocks.FROSTED_ICE) || above.is(Blocks.SNOW)
-                || Voxels.isPlant(above);
+        boolean open = above.getFluidState().isEmpty() && (above.isAir() || above.is(Blocks.ICE)
+                || above.is(Blocks.FROSTED_ICE) || above.is(Blocks.SNOW) || Voxels.isPlant(above));
         boolean cold = !level.getBiome(at).value().warmEnoughToRain(at);
         boolean ice = wet && shore && cold && open;
         VoxelStore.remove(chunk, at, false);
