@@ -4,7 +4,7 @@
   "package": "dev.dead4w.terrain.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": ["AquaticSupportMixin", "KelpGenerationMixin", "KelpItemAccess", "PostProcessFluidMixin", "EntityStepMixin", "FlowingFluidMixin", "PlantSeatMixin", "SnowCoverMixin"],
-  "client": ["RenderChunkRegionMixin", "PlantMeshMixin", "VoxelLightMixin"],
+  "client": ["RenderChunkRegionMixin", "SodiumLevelSliceMixin", "PlantMeshMixin", "VoxelLightMixin"],
   "injectors": {
     "defaultRequire": 1
   }

@@ -1,13 +1,12 @@
 package dev.dead4w.terrain.client;
 
+import dev.dead4w.terrain.ChunkLevel;
 import dev.dead4w.terrain.VoxelBits;
 import dev.dead4w.terrain.VoxelData;
 import dev.dead4w.terrain.VoxelStore;
 import dev.dead4w.terrain.Voxels;
 import dev.dead4w.terrain.block.VoxelBlock;
-import dev.dead4w.terrain.mixin.RenderChunkRegionMixin;
 import net.minecraft.client.renderer.RenderType;
-import net.minecraft.client.renderer.chunk.RenderChunkRegion;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.ItemOverrides;
 import net.minecraft.client.renderer.block.model.ItemTransforms;
@@ -95,9 +94,7 @@ public final class VoxelBakedModel implements IDynamicBakedModel {
 
     @Override
     public ModelData getModelData(BlockAndTintGetter getter, BlockPos pos, BlockState state, ModelData modelData) {
-        BlockGetter source = getter instanceof RenderChunkRegion region
-                ? ((RenderChunkRegionMixin) region).terrain_voxel$level()
-                : getter;
+        BlockGetter source = getter instanceof ChunkLevel region ? region.terrain_voxel$level() : getter;
         VoxelData voxels = VoxelStore.data(source, pos);
         if (voxels == null) return modelData;
         ModelData.Builder builder = ModelData.builder().with(DATA, voxels);
