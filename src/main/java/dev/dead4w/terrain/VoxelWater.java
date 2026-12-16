@@ -6,13 +6,11 @@ import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.FluidTags;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -49,30 +47,42 @@ final class VoxelWater {
         VoxelStore.forget(chunk.getLevel(), chunk.getPos().toLong());
     }
 
-    /**
-     * A chunk is checked once it ticks blocks: then its neighbours are loaded too. The checks read and update blocks
-     * across the chunk edge, and on a chunk at the rim of the loaded area each such read loaded (or generated) the
-     * neighbour on the server thread, whose own load queued the next one: a wave of synchronous chunk generation
-     * running outward from the player, seconds behind on every world start.
-     */
     @SubscribeEvent
     public static void tick(ServerTickEvent.Post event) {
         int done = 0;
+        List<Pending> deferred = new ArrayList<>();
         for (int seen = 0; seen < MAX_SEEN_PER_TICK && done < CHUNKS_PER_TICK; seen++) {
             Pending next = QUEUE.poll();
-            if (next == null) return;
+            if (next == null) break;
             ServerLevel level = event.getServer().getLevel(next.dimension);
             if (level == null || !level.hasChunk(next.x, next.z)) continue;
-            if (!level.shouldTickBlocksAt(ChunkPos.asLong(next.x, next.z))) {
-                QUEUE.add(next);
+            LevelChunk chunk = level.getChunkSource().getChunkNow(next.x, next.z);
+            if (chunk == null || !level.shouldTickBlocksAt(chunk.getPos().toLong())
+                    || !neighborsReady(level, next.x, next.z)) {
+                deferred.add(next);
                 continue;
             }
             done++;
-            ChunkAccess chunk = level.getChunk(next.x, next.z);
-            if (chunk instanceof LevelChunk loaded) dropFloating(level, loaded);
+            dropFloating(level, chunk);
             VoxelStore store = chunk.getExistingDataOrNull(TerrainAttachments.VOXELS);
             if (store != null) store.sweepWater(level, chunk);
         }
+        // A short queue should not probe the same missing neighbor 256 times in one tick.
+        if (!deferred.isEmpty()) QUEUE.addAll(deferred);
+    }
+
+    // A ticking center alone does not guarantee that reads across an edge can finish
+    // immediately. Include diagonals for block updates at corners. Check before
+    // sweepWater drains the pending keys so a deferred chunk keeps all its work.
+    private static boolean neighborsReady(ServerLevel level, int x, int z) {
+        var source = level.getChunkSource();
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                if (!source.hasChunk(x + dx, z + dz) || source.getChunkNow(x + dx, z + dz) == null)
+                    return false;
+            }
+        return true;
     }
 
     /**
