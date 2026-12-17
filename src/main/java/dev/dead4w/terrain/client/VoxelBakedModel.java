@@ -95,6 +95,7 @@ public final class VoxelBakedModel implements IDynamicBakedModel {
     @Override
     public ModelData getModelData(BlockAndTintGetter getter, BlockPos pos, BlockState state, ModelData modelData) {
         BlockGetter source = getter instanceof ChunkLevel region ? region.terrain_voxel$level() : getter;
+        if (source instanceof Level level && !VoxelDetail.detailed(level, pos)) return modelData;
         VoxelData voxels = VoxelStore.data(source, pos);
         if (voxels == null) return modelData;
         ModelData.Builder builder = ModelData.builder().with(DATA, voxels);

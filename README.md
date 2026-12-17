@@ -25,6 +25,10 @@ Stone, dirt, sand, gravel, clay, ice, sandstone, terracotta, and the vanilla iro
 - Walking up 1/16 steps does not reset speed every tick.
 - Water flow uses precomputed face masks instead of merging two exact shapes on every check.
 
+The client setting `voxelRenderDistance` in `config/terrain_voxel-client.toml` defaults to 128 blocks (range 0–1024). Distance is measured in 3D from the camera block to the center of each 16³ section. Outside this radius the renderer uses full cubes, including in deep caves. Set it to 0 for cubes everywhere. Collision and saved terrain keep full precision.
+
+[Entity Culling](https://modrinth.com/mod/entityculling/version/pp9lpd91) is optional on the client. Put its NeoForge 1.21.1 JAR in `mods/` (`run/mods/` for development). Tested with 1.12.3. Terrain Voxel uses its visibility API to switch hidden sections below the camera to cubes between 32 and 112 blocks, within the configured detail radius. Without a compatible API, only the distance setting applies. Clients without Entity Culling get a clickable suggestion once per game session.
+
 Smoothing (`terrain_voxel:smooth_terrain`) and caves (`terrain_voxel:smooth_caves`) run on the `top_layer_modification` step in every Overworld biome, caves first. Remove `data/terrain_voxel/neoforge/biome_modifier/add_smooth_terrain.json` to turn both off.
 
 The surface is built from the *original* column height. A smoothed chunk stores that height in the `terrain_voxel:original_ground` attachment, and neighbours read it back, so chunk borders do not seam. Heights are blurred with a round kernel at a shifted sample, plus uneven noise: stronger on slopes, only in patches on flat ground. Stone gets steps of about a quarter block. Dirt and sand stay soft. Cut and fill stay within two blocks. Plants and snow above a changed surface are removed, because the voxel twins are intentionally not in `#dirt` or `#sand`.

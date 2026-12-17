@@ -17,7 +17,9 @@ import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
 public final class TerrainClient {
     private TerrainClient() {}
 
-    public static void init(IEventBus modBus) {
+    public static void init(IEventBus modBus, net.neoforged.fml.ModContainer container) {
+        VoxelDetail.init(container);
+        EntityCullingCompat.init();
         modBus.addListener(TerrainClient::models);
         modBus.addListener(TerrainClient::blockColors);
         ShotRunner.init();

@@ -14,12 +14,12 @@ public final class TerrainVoxel {
     public static final String MOD_ID = "terrain_voxel";
     public static final Logger LOG = LogUtils.getLogger();
 
-    public TerrainVoxel(IEventBus modBus) {
+    public TerrainVoxel(IEventBus modBus, net.neoforged.fml.ModContainer container) {
         TerrainAttachments.TYPES.register(modBus);
         TerrainWorldgen.register(modBus);
         // LOWEST: other mods register their base blocks (and call VoxelMaterials.add) first.
         modBus.addListener(EventPriority.LOWEST, TerrainBlocks::register);
-        if (FMLEnvironment.dist.isClient()) dev.dead4w.terrain.client.TerrainClient.init(modBus);
+        if (FMLEnvironment.dist.isClient()) dev.dead4w.terrain.client.TerrainClient.init(modBus, container);
         MemoryProfiler.start();
         modBus.addListener(TerrainDataGen::gather);
     }

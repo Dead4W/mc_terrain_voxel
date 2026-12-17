@@ -32,6 +32,12 @@ Smooth 1/16 voxel terrain and caves on top of vanilla worldgen. Other mods can r
     ordering="AFTER"
     side="BOTH"
 
+[[dependencies.${mod_id}]]
+    modId="entityculling"
+    type="optional"
+    ordering="AFTER"
+    side="CLIENT"
+
 [[mixins]]
 config="terrain_voxel.mixins.json"
 
