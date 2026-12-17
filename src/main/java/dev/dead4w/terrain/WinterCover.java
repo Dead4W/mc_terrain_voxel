@@ -4,6 +4,7 @@ import dev.dead4w.terrain.block.VoxelBlock;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.WorldGenLevel;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -19,7 +20,7 @@ import net.minecraft.tags.FluidTags;
  * <p>
  * A partial surface block becomes snow of the same shape. A flat sheet stretched to the block corners turned into
  * triangles, so slopes are not covered that way. A full block keeps an ordinary snow layer.
- * Open water in a freezing biome becomes ice; a waterlogged shore voxel that is mostly empty does too.
+ * Open water in a freezing biome becomes ice; ice fills the empty cells of a shore voxel.
  */
 final class WinterCover {
     private WinterCover() {}
@@ -54,21 +55,29 @@ final class WinterCover {
                     chunk.setBlockState(p, Blocks.ICE.defaultBlockState(), false);
                 continue;
             }
-            if (!(state.getBlock() instanceof VoxelBlock) || !state.getValue(VoxelBlock.WATERLOGGED)) continue;
+            if (!(state.getBlock() instanceof VoxelBlock) || biome.warmEnoughToRain(p)) continue;
+            boolean wet = state.getValue(VoxelBlock.WATERLOGGED);
             BlockState above = chunk.getBlockState(p.set(x, y + 1, z));
-            // Under the ice sheet or under a water body the water stays. An open side is the shore cut.
-            if (!openSky(above) && !(above.getBlock() instanceof VoxelBlock && openSide(level, x, y, z, p))) continue;
-            // Mostly solid shore stays land. Anything with holes, or a block already standing in the ice, does not:
-            // those pixels are the missing sheet.
-            boolean rim = iceRim(level, x, y, z, p);
             p.set(x, y, z);
-            if (maxTop(level, p) < 8 || rim) {
-                VoxelStore.remove(chunk, p, false);
-                chunk.setBlockState(p, Blocks.ICE.defaultBlockState(), false);
-            } else {
-                chunk.setBlockState(p, state.setValue(VoxelBlock.WATERLOGGED, false), false);
-            }
+            boolean rim = touchesIce(level, p, above);
+            if (!rim && (!wet || !openSky(above)
+                    && !(above.getBlock() instanceof VoxelBlock && openSide(level, x, y, z, p)))) continue;
+            freezeShore(level, chunk, p.set(x, y, z).immutable());
         }
+    }
+
+    static void freezeShore(BlockGetter level, ChunkAccess chunk, BlockPos at) {
+        BlockState state = chunk.getBlockState(at);
+        VoxelData data = VoxelStore.data(level, at);
+        if (!(state.getBlock() instanceof VoxelBlock) || data == null || data.layers() != null || data.isSolidCube()) return;
+        boolean fill = VoxelStore.isFill(level, at);
+        if (state.getValue(VoxelBlock.WATERLOGGED)) {
+            BlockState dry = state.setValue(VoxelBlock.WATERLOGGED, false);
+            if (level instanceof net.minecraft.server.level.ServerLevel server)
+                server.setBlock(at, dry, Block.UPDATE_CLIENTS);
+            else chunk.setBlockState(at, dry, false);
+        }
+        VoxelStore.put(chunk, at, data.fillWith(Blocks.ICE), fill, false, false);
     }
 
     /** Snow on the new surface. Skips columns that are already ice or under water. */
@@ -85,6 +94,7 @@ final class WinterCover {
         if (PlantSeat.standing(above)) return;
         VoxelBlock snow = Voxels.twin(Blocks.SNOW_BLOCK.defaultBlockState());
         VoxelData data = ground.getBlock() instanceof VoxelBlock ? VoxelStore.data(level, p.set(x, y, z)) : null;
+        if (data != null && data.layers() != null) return;
         // A voxel keeps no snow layer. The layer is a flat sheet at the top of the block, so on a slope it floats.
         // The block itself is the snow. A full stone block that is not a voxel still gets an ordinary layer.
         if (ground.getBlock() instanceof VoxelBlock && snow != null) {
@@ -154,19 +164,44 @@ final class WinterCover {
         }
     }
 
-    /**
-     * Two or more neighbours are ice or the sea. One neighbour is just the bank and must stay land; two means this
-     * block is a hole in the sheet. Counting only what is already there avoids turning the whole shore into ice.
-     */
-    private static boolean iceRim(WorldGenLevel level, int x, int y, int z, BlockPos.MutableBlockPos p) {
-        int wet = 0;
-        for (Direction direction : Direction.Plane.HORIZONTAL) {
-            BlockState neighbor = level.getBlockState(p.set(x + direction.getStepX(), y, z + direction.getStepZ()));
-            if (neighbor.is(Blocks.ICE) || neighbor.is(Blocks.FROSTED_ICE)
-                    || neighbor.getBlock() instanceof LiquidBlock && neighbor.getFluidState().is(FluidTags.WATER))
-                wet++;
+    /** Follow the exposed top edge of the sheet, including the ice portion of a mixed neighbour.
+     * A partial snow cap can cover the high part of the bank while leaving this edge open. */
+    static boolean touchesIce(BlockGetter level, BlockPos pos, BlockState above) {
+        if (!above.getFluidState().isEmpty()) return false;
+        VoxelData cover = null;
+        if (above.getBlock() instanceof VoxelBlock) {
+            cover = VoxelStore.data(level, pos.above());
+            if (cover == null || cover.isSolidCube()) return false;
+        } else if (!openSky(above) && !Voxels.isPlant(above)) return false;
+        VoxelData bank = VoxelStore.data(level, pos);
+        if (bank == null || bank.layers() != null || bank.isSolidCube()) return false;
+        for (Direction side : Direction.Plane.HORIZONTAL) {
+            BlockPos at = pos.relative(side);
+            BlockState neighbor = level.getBlockState(at);
+            VoxelData ice;
+            if (neighbor.is(Blocks.ICE) || neighbor.is(Blocks.FROSTED_ICE)) ice = VoxelData.FULL;
+            else if (neighbor.getBlock() instanceof VoxelBlock voxel) {
+                VoxelData data = VoxelStore.data(level, at);
+                if (data == null) continue;
+                var pair = data.layers();
+                if (voxel.base() == Blocks.ICE) ice = pair == null ? data : pair.primary();
+                else if (pair != null && pair.material() == Blocks.ICE) ice = pair.secondary();
+                else continue;
+            } else continue;
+            if (openEdge(bank, cover, ice, side)) return true;
         }
-        return wet >= 2;
+        return false;
+    }
+
+    static boolean openEdge(VoxelData bank, VoxelData cover, VoxelData ice, Direction side) {
+        int dx = side.getStepX(), dz = side.getStepZ();
+        for (int i = 0; i < 16; i++) {
+            int x = dx == 0 ? i : dx > 0 ? 15 : 0;
+            int z = dz == 0 ? i : dz > 0 ? 15 : 0;
+            if (bank.columnTop(x, z) < 15 && (cover == null || cover.columnTop(x, z) < 0)
+                    && ice.columnTop(x - dx * 15, z - dz * 15) == 15) return true;
+        }
+        return false;
     }
 
     /** Air, ice or a plant beside the block. Water does not count: the sea itself must stay water. */
@@ -245,7 +280,7 @@ final class WinterCover {
     /** Same bits, snow material. The shape stays the ground; only the block type changes. */
     private static void asSnow(WorldGenLevel level, ChunkAccess chunk, BlockPos pos, VoxelBlock snow) {
         VoxelData data = VoxelStore.data(level, pos);
-        if (data == null) return;
+        if (data == null || data.layers() != null) return;
         long[] bits = data.bits().clone();
         boolean fill = VoxelStore.isFill(level, pos);
         BlockPos at = pos.immutable();
@@ -259,23 +294,13 @@ final class WinterCover {
             chunk.setBlockState(p, state.setValue(SnowyDirtBlock.SNOWY, true), false);
     }
 
-    /** Highest solid sub-voxel, or 15 when the block has no stored shape (treated as full). */
-    private static int maxTop(WorldGenLevel level, BlockPos pos) {
-        VoxelData data = VoxelStore.data(level, pos);
-        if (data == null) return 15;
-        int high = -1;
-        for (int x = 0; x < 16; x++)
-            for (int z = 0; z < 16; z++) high = Math.max(high, data.columnTop(x, z));
-        return high;
-    }
-
     private static boolean snowOrIce(BlockState state) {
         if (state.is(Blocks.SNOW_BLOCK) || state.is(Blocks.ICE) || state.is(Blocks.PACKED_ICE) || state.is(Blocks.BLUE_ICE)
                 || state.is(Blocks.FROSTED_ICE))
             return true;
         if (!(state.getBlock() instanceof VoxelBlock voxel)) return false;
         var base = voxel.base();
-        return base == Blocks.SNOW_BLOCK || base == Blocks.PACKED_ICE || base == Blocks.BLUE_ICE;
+        return base == Blocks.ICE || base == Blocks.SNOW_BLOCK || base == Blocks.PACKED_ICE || base == Blocks.BLUE_ICE;
     }
 
     /** Air or something a snow layer can replace. Not ice, and not a water block. */

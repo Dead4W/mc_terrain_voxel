@@ -183,8 +183,16 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
                     written++;
                 } else {
                     if (VoxelBits.isEmpty(bits)) break;
-                    // The ice sheet and the sea stay whole. A partial block here is terrain pixels where the ice was.
+
                     BlockState here = chunk.getBlockState(p);
+                    if (here.is(Blocks.ICE) && !level.getBiome(p).value().warmEnoughToRain(p)) {
+                        chunk.setBlockState(p, topVb.defaultBlockState(), false);
+                        VoxelData land = VoxelData.of(bits);
+                        VoxelStore.put(chunk, p, land.isSolidCube() ? land : land.fillWith(Blocks.ICE), true, false, false);
+                        VoxelStore.publish(level.getLevel(), chunk);
+                        written++;
+                        continue;
+                    }
                     if (here.is(Blocks.ICE) || here.is(Blocks.FROSTED_ICE)
                             || here.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock
                             && here.getFluidState().is(FluidTags.WATER))
@@ -247,7 +255,7 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
     }
 
     private static boolean cuttable(BlockState s) {
-        return Voxels.isTerrain(s) && !(s.getBlock() instanceof VoxelBlock);
+        return !s.is(Blocks.ICE) && Voxels.isTerrain(s) && !(s.getBlock() instanceof VoxelBlock);
     }
 
     /**
@@ -264,7 +272,7 @@ public final class SmoothTerrainFeature extends Feature<NoneFeatureConfiguration
                 return y + 1;
             }
             if (pieces.protects(x, y, z, s)) return NONE;
-            if (Voxels.isTerrain(s)) return y + 1;
+            if (!s.is(Blocks.ICE) && Voxels.isTerrain(s)) return y + 1;
             if (s.isAir() || !s.getFluidState().isEmpty() || Voxels.isPlant(s) || s.is(Blocks.ICE)
                     || s.is(Blocks.FROSTED_ICE) || s.is(BlockTags.LEAVES) || s.is(BlockTags.LOGS)) continue;
             return NONE;

@@ -7,6 +7,8 @@ import dev.dead4w.terrain.VoxelStore;
 import dev.dead4w.terrain.Voxels;
 import dev.dead4w.terrain.block.VoxelBlock;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.ItemOverrides;
 import net.minecraft.client.renderer.block.model.ItemTransforms;
@@ -147,13 +149,38 @@ public final class VoxelBakedModel implements IDynamicBakedModel {
                                     RenderType renderType) {
         VoxelData voxels = data.get(DATA);
         if (voxels == null) return original.getQuads(state, dir, rand, data, renderType);
-        Mesh mesh = mesh(voxels, Boolean.TRUE.equals(data.get(SNOW_CAP)), data.get(HOLES));
+        var layers = voxels.layers();
+        RenderType first = layer(((VoxelBlock) state.getBlock()).base());
+        boolean cap = Boolean.TRUE.equals(data.get(SNOW_CAP));
+        if (layers == null) return faces(mesh(voxels, voxels, cap, data.get(HOLES)), dir);
+        RenderType second = layer(layers.material());
+        List<BakedQuad> main = List.of();
+        if (renderType == null || renderType == first)
+            main = faces(mesh(layers.primary(), second == RenderType.solid() ? voxels : layers.primary(), cap, null), dir);
+        if (renderType != null && renderType != second) return main;
+        VoxelBlock twin = Voxels.twin(layers.material().defaultBlockState());
+        if (twin == null || !(Minecraft.getInstance().getBlockRenderer().getBlockModel(twin.defaultBlockState())
+                instanceof VoxelBakedModel other)) return main;
+        var extra = faces(other.mesh(layers.secondary(), first == RenderType.solid() ? voxels : layers.secondary(), false, null), dir);
+        if (main.isEmpty()) return extra;
+        if (extra.isEmpty()) return main;
+        List<BakedQuad> both = new ArrayList<>(main);
+        both.addAll(extra);
+        return both;
+    }
+
+    private static RenderType layer(Block block) {
+        return block == Blocks.ICE ? RenderType.translucent() : RenderType.solid();
+    }
+
+    private static List<BakedQuad> faces(Mesh mesh, Direction dir) {
         return dir == null ? mesh.inner : mesh.sides.getOrDefault(dir, List.of());
     }
 
-    private Mesh mesh(VoxelData voxels, boolean snowCap, Seal holes) {
+    private Mesh mesh(VoxelData voxels, VoxelData occlusion, boolean snowCap, Seal holes) {
         try {
-            return MESHES.get(new Key(voxels, this, snowCap, holes), () -> timedBuild(voxels.bits(), snowCap, holes));
+            return MESHES.get(new Key(voxels, occlusion, this, snowCap, holes),
+                    () -> timedBuild(voxels, occlusion, snowCap, holes));
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof RuntimeException re) throw re;
@@ -181,11 +208,12 @@ public final class VoxelBakedModel implements IDynamicBakedModel {
         return MESH_QUAD_BUDGET;
     }
 
-    private record Key(VoxelData data, VoxelBakedModel model, boolean snowCap, Seal holes) {}
+    private record Key(VoxelData data, VoxelData occlusion, VoxelBakedModel model, boolean snowCap, Seal holes) {}
 
-    private Mesh timedBuild(long[] bits, boolean snowCap, Seal holes) {
+    private Mesh timedBuild(VoxelData voxels, VoxelData occlusion, boolean snowCap, Seal holes) {
         long t0 = VoxelRenderStats.enabled ? System.nanoTime() : 0;
-        Mesh mesh = build(covered(bits, holes), snowCap);
+        long[] bits = covered(voxels.bits(), holes);
+        Mesh mesh = build(bits, voxels == occlusion ? bits : occlusion.bits(), snowCap);
         VoxelRenderStats.MESHES.incrementAndGet();
         VoxelRenderStats.MESH_QUADS.addAndGet(mesh.quads);
         if (VoxelRenderStats.enabled) VoxelRenderStats.MESH_NANOS.addAndGet(System.nanoTime() - t0);
@@ -212,7 +240,7 @@ public final class VoxelBakedModel implements IDynamicBakedModel {
         return copy;
     }
 
-    private Mesh build(long[] bits, boolean snowCap) {
+    private Mesh build(long[] bits, long[] occupied, boolean snowCap) {
         List<BakedQuad> inner = new ArrayList<>();
         Map<Direction, List<BakedQuad>> sides = new EnumMap<>(Direction.class);
         QuadBakingVertexConsumer qb = new QuadBakingVertexConsumer();
@@ -227,9 +255,9 @@ public final class VoxelBakedModel implements IDynamicBakedModel {
                 int here = xRow(bits, row);
                 if (here == 0) continue;
                 int neighbor = switch (axis) {
-                    case 0 -> step > 0 ? here >>> 1 : here << 1;
-                    case 1 -> (y + step & ~15) == 0 ? xRow(bits, row + step * 16) : 0;
-                    default -> (z + step & ~15) == 0 ? xRow(bits, row + step) : 0;
+                    case 0 -> step > 0 ? xRow(occupied, row) >>> 1 : xRow(occupied, row) << 1;
+                    case 1 -> (y + step & ~15) == 0 ? xRow(occupied, row + step * 16) : 0;
+                    default -> (z + step & ~15) == 0 ? xRow(occupied, row + step) : 0;
                 };
                 for (int faces = here & ~neighbor; faces != 0; faces &= faces - 1) {
                     int x = Integer.numberOfTrailingZeros(faces);
@@ -343,6 +371,9 @@ public final class VoxelBakedModel implements IDynamicBakedModel {
 
     @Override
     public ChunkRenderTypeSet getRenderTypes(BlockState state, RandomSource rand, ModelData data) {
-        return ChunkRenderTypeSet.of(RenderType.solid());
+        RenderType first = layer(((VoxelBlock) state.getBlock()).base());
+        VoxelData voxels = data.get(DATA);
+        if (voxels == null || voxels.layers() == null) return ChunkRenderTypeSet.of(first);
+        return ChunkRenderTypeSet.of(first, layer(voxels.layers().material()));
     }
 }

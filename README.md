@@ -18,9 +18,9 @@ More detail is in the [wiki](https://github.com/Dead4W/mc_terrain_voxel/wiki).
 
 ## What the mod does
 
-Stone, dirt, sand, gravel, clay, ice, sandstone, terracotta, and the vanilla iron, copper, and gold ores each have a twin `terrain_voxel:voxel_<namespace>_<path>`. When Create is loaded, the same applies to its stones and zinc ore.
+Stone, dirt, sand, gravel, clay, regular ice, packed ice, blue ice, sandstone, terracotta, and the vanilla iron, copper, and gold ores each have a twin `terrain_voxel:voxel_<namespace>_<path>`. When Create is loaded, the same applies to its stones and zinc ore.
 
-- A full block stays the original block, with no block entity. An empty block becomes air, or water when a source touches it. Anything in between is a voxel block: 16×16×16 bits stored on a block entity.
+- A single-material full cube can use the original block. Voxel shapes are stored in the chunk attachment. Two materials can share a block with disjoint masks, even when their union fills the cube. On freezing shores, regular ice fills gaps around the existing terrain.
 - Collision matches the bits. The selection box is the bounding box. Rendering is a greedy mesh using the original block's texture. Faces on a block boundary are left to the neighbour, so vanilla can cull them.
 - Walking up 1/16 steps does not reset speed every tick.
 - Water flow uses precomputed face masks instead of merging two exact shapes on every check.
@@ -50,7 +50,9 @@ long[] bits = Voxels.read(level, pos, state);
 Voxels.write(level, pos, Voxels.twin(state), bits);
 ```
 
-`read` returns a full bitset for a solid block. `write` places air, the original block, or the twin.
+`read` returns a full bitset for a solid block. `write` places air, the original block, or the twin. Editing the union preserves surviving secondary cells. New cells use the primary material.
+
+For a two-material block, use `Voxels.write(level, pos, primaryTwin, VoxelData.mix(primaryShape, Blocks.ICE, iceShape))`. Both shapes must be single-material and disjoint. The secondary block must have a registered voxel twin. Read the two masks through `VoxelStore.data(level, pos).layers()`. Single-material data has no layers.
 
 ## Build
 

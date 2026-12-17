@@ -6,6 +6,8 @@ import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import dev.dead4w.terrain.block.VoxelBlock;
@@ -83,7 +85,11 @@ public final class VoxelStore implements INBTSerializable<CompoundTag> {
      * can still waterlog it. {@code sync} is for a gameplay edit; worldgen waits until the chunk is sent.
      */
     public static void put(ChunkAccess chunk, BlockPos pos, long[] bits, boolean fill, boolean waterPending, boolean sync) {
-        chunk.getData(TerrainAttachments.VOXELS).put(pos, bits, fill, waterPending);
+        put(chunk, pos, VoxelData.of(bits), fill, waterPending, sync);
+    }
+
+    public static void put(ChunkAccess chunk, BlockPos pos, VoxelData data, boolean fill, boolean waterPending, boolean sync) {
+        chunk.getData(TerrainAttachments.VOXELS).put(pos, data, fill, waterPending);
         dirty(chunk, sync);
         if (chunk instanceof LevelChunk loaded) publish(loaded.getLevel(), chunk);
     }
@@ -179,9 +185,9 @@ public final class VoxelStore implements INBTSerializable<CompoundTag> {
         return blocks.isEmpty();
     }
 
-    private synchronized void put(BlockPos pos, long[] bits, boolean isFill, boolean waterPending) {
+    private synchronized void put(BlockPos pos, VoxelData data, boolean isFill, boolean waterPending) {
         int key = key(pos);
-        if (blocks.put(key, VoxelData.of(bits)) == null) {
+        if (blocks.put(key, data) == null) {
             live.incrementAndGet();
             CELLS.incrementAndGet();
         }
@@ -236,10 +242,18 @@ public final class VoxelStore implements INBTSerializable<CompoundTag> {
         for (VoxelData data : blocks.values()) if (data.coarse()) coarse++; else wide++;
         long[] coarseBits = new long[coarse * VoxelBits.COARSE_LONGS];
         long[] wideBits = new long[wide * VoxelBits.LONGS];
+        CompoundTag layers = new CompoundTag();
         int ci = 0, wi = 0, i = 0;
         for (Int2ObjectMap.Entry<VoxelData> entry : blocks.int2ObjectEntrySet()) {
             int key = entry.getIntKey();
             index[i] = key;
+            var pair = entry.getValue().layers();
+            if (pair != null) {
+                CompoundTag layer = new CompoundTag();
+                layer.putString("id", BuiltInRegistries.BLOCK.getKey(pair.material()).toString());
+                layer.putLongArray("mask", pair.secondary().stored());
+                layers.put(Integer.toString(key), layer);
+            }
             byte flag = 0;
             if (fill.contains(key)) flag |= FILL;
             if (pending.contains(key)) flag |= PENDING;
@@ -255,6 +269,7 @@ public final class VoxelStore implements INBTSerializable<CompoundTag> {
             flags[i++] = flag;
         }
         CompoundTag tag = new CompoundTag();
+        if (!layers.isEmpty()) tag.put("layers", layers);
         tag.putIntArray("i", index);
         tag.putByteArray("f", flags);
         tag.putLongArray("c", coarseBits);
@@ -271,6 +286,7 @@ public final class VoxelStore implements INBTSerializable<CompoundTag> {
             live.addAndGet(-n);
             CELLS.addAndGet(-n);
         }
+        CompoundTag layers = tag.getCompound("layers");
         int[] index = tag.getIntArray("i");
         byte[] flags = tag.getByteArray("f");
         long[] coarseBits = tag.getLongArray("c");
@@ -288,6 +304,19 @@ public final class VoxelStore implements INBTSerializable<CompoundTag> {
             else ci += len;
             VoxelData data = VoxelData.ofStored(stored);
             if (data == null) continue;
+            if (!layers.isEmpty() && layers.contains(Integer.toString(index[i]))) {
+                CompoundTag layer = layers.getCompound(Integer.toString(index[i]));
+                var id = ResourceLocation.tryParse(layer.getString("id"));
+                VoxelData extra = VoxelData.ofStored(layer.getLongArray("mask"));
+                if (id != null && BuiltInRegistries.BLOCK.containsKey(id) && extra != null) {
+                    long[] main = data.bits().clone(), mask = extra.bits().clone();
+                    for (int j = 0; j < main.length; j++) {
+                        mask[j] &= main[j];
+                        main[j] ^= mask[j];
+                    }
+                    data = VoxelData.mix(VoxelData.of(main), BuiltInRegistries.BLOCK.get(id), VoxelData.of(mask));
+                }
+            }
             if (blocks.put(index[i], data) == null) {
                 live.incrementAndGet();
                 CELLS.incrementAndGet();

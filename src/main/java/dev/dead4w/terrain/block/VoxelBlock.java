@@ -55,6 +55,8 @@ public class VoxelBlock extends Block implements SimpleWaterloggedBlock {
     protected void tick(BlockState state, net.minecraft.server.level.ServerLevel level, BlockPos pos,
                         net.minecraft.util.RandomSource random) {
         if (!state.getValue(WATERLOGGED)) {
+            VoxelData data = content(level, pos);
+            if (data != null && data.isSolidCube()) return;
             for (Direction d : Direction.values()) {
                 if (d == Direction.DOWN) continue;
                 FluidState f = level.getFluidState(pos.relative(d));

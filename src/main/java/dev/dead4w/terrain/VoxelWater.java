@@ -87,7 +87,7 @@ final class VoxelWater {
 
     /**
      * Plants left above air when the surface was cut. They never get a block update, so nothing else removes them.
-     * A snow layer on a voxel floats above the real surface. A partial voxel in a freezing biome with ice on two sides is a hole in the sheet.
+     * A snow layer on a voxel floats above the real surface. A partial voxel in a freezing biome with adjacent ice is a hole in the sheet.
      */
     private static void dropFloating(ServerLevel level, LevelChunk chunk) {
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
@@ -121,7 +121,24 @@ final class VoxelWater {
                 }
             }
         for (int i = 0; i < clear.size(); i++) level.setBlock(clear.get(i), into.get(i), Block.UPDATE_CLIENTS);
-        for (BlockPos at : freeze) level.setBlock(at, Blocks.ICE.defaultBlockState(), Block.UPDATE_CLIENTS);
+        // Newly frozen edges may reach another bank cell that was visited earlier in the scan.
+        // Finish the connected shore before syncing the chunk once.
+        for (int i = 0; i < freeze.size(); i++) {
+            BlockPos at = freeze.get(i);
+            VoxelData before = VoxelStore.data(level, at);
+            if (before == null || before.layers() != null || before.isSolidCube() || !(chunk.getBlockState(at).getBlock() instanceof VoxelBlock)) continue;
+            WinterCover.freezeShore(level, chunk, at);
+            for (Direction side : Direction.Plane.HORIZONTAL) {
+                BlockPos next = at.relative(side);
+                if (!(level.getBlockState(next).getBlock() instanceof VoxelBlock)) continue;
+                if (level.getBiome(next).value().warmEnoughToRain(next)
+                        || !WinterCover.touchesIce(level, next, level.getBlockState(next.above()))) continue;
+                int cx = next.getX() >> 4, cz = next.getZ() >> 4;
+                if (cx == chunk.getPos().x && cz == chunk.getPos().z) freeze.add(next);
+                else QUEUE.add(new Pending(level.dimension(), cx, cz));
+            }
+        }
+        if (!freeze.isEmpty()) chunk.syncData(TerrainAttachments.VOXELS);
     }
 
     /**
@@ -131,7 +148,7 @@ final class VoxelWater {
     private static void dropSheet(ServerLevel level, LevelChunk chunk, BlockPos pos) {
         BlockPos at = pos.immutable();
         VoxelData data = VoxelStore.data(level, at);
-        if (data == null || data.isSolidCube()) return;
+        if (data == null || data.layers() != null || data.isSolidCube()) return;
         BlockPos belowPos = at.below();
         BlockState below = chunk.getBlockState(belowPos);
         VoxelData under = below.getBlock() instanceof VoxelBlock ? VoxelStore.data(level, belowPos) : null;
@@ -157,13 +174,14 @@ final class VoxelWater {
         VoxelStore.put(chunk, at, bits, VoxelStore.isFill(level, at), false, true);
     }
 
-    /** Collected before any edit, so a block turned into ice does not pull the next block of the bank with it. */
+    /** Seed the shore from existing ice or an exposed gap between water sources. */
     private static boolean holeInIce(ServerLevel level, LevelChunk chunk, BlockPos pos) {
         VoxelData data = VoxelStore.data(level, pos);
-        if (data == null || data.isSolidCube()) return false;
+        if (data == null || data.layers() != null || data.isSolidCube()) return false;
         // Water beside a voxel is a hole in the sheet only where the sea freezes. In a warm biome it is just the shore.
         if (level.getBiome(pos).value().warmEnoughToRain(pos)) return false;
         BlockState above = chunk.getBlockState(pos.above());
+        if (WinterCover.touchesIce(level, pos, above)) return true;
         // Under water the block is below the sheet, not in it.
         if (!above.getFluidState().isEmpty()) return false;
         if (!above.isAir() && !above.is(Blocks.SNOW) && !above.is(Blocks.ICE) && !above.is(Blocks.FROSTED_ICE)
@@ -172,8 +190,7 @@ final class VoxelWater {
         int wet = 0;
         for (Direction direction : Direction.Plane.HORIZONTAL) {
             BlockState neighbor = level.getBlockState(pos.relative(direction));
-            if (neighbor.is(Blocks.ICE) || neighbor.is(Blocks.FROSTED_ICE)
-                    || neighbor.getBlock() instanceof LiquidBlock && neighbor.getFluidState().is(FluidTags.WATER))
+            if (neighbor.getBlock() instanceof LiquidBlock && neighbor.getFluidState().is(FluidTags.WATER))
                 wet++;
         }
         return wet >= 2;

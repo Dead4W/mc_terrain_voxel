@@ -37,9 +37,49 @@ public final class VoxelData {
     private volatile long[] faces;
     private volatile VoxelShape outline;
 
+    public record Layers(VoxelData primary, Block material, VoxelData secondary) {}
+    private final Layers layers;
+
+    public Layers layers() {
+        return layers;
+    }
+
+    /** Two disjoint masks. Physics and fluid checks use their union. */
+    public static VoxelData mix(VoxelData primary, Block material, VoxelData secondary) {
+        if (primary.layers != null || secondary.layers != null) throw new IllegalArgumentException("Nested materials");
+        long[] union = primary.bits().clone();
+        long[] extra = secondary.bits();
+        for (int i = 0; i < union.length; i++) {
+            if ((union[i] & extra[i]) != 0) throw new IllegalArgumentException("Overlapping materials");
+            union[i] |= extra[i];
+        }
+        return POOL.intern(new VoxelData(of(union).stored, new Layers(primary, material, secondary)));
+    }
+
+    VoxelData reshape(VoxelData shape) {
+        long[] main = shape.bits().clone();
+        long[] extra = layers.secondary().bits().clone();
+        for (int i = 0; i < main.length; i++) {
+            extra[i] &= main[i];
+            main[i] ^= extra[i];
+        }
+        return VoxelBits.isEmpty(extra) ? shape : mix(of(main), layers.material(), of(extra));
+    }
+
+    public VoxelData fillWith(Block material) {
+        long[] free = stored.clone();
+        for (int i = 0; i < free.length; i++) free[i] = ~free[i];
+        return mix(this, material, of(free));
+    }
+
     private VoxelData(long[] stored) {
+        this(stored, null);
+    }
+
+    private VoxelData(long[] stored, Layers layers) {
+        this.layers = layers;
         this.stored = stored;
-        this.hash = hash(stored);
+        this.hash = hash(stored) + java.util.Objects.hashCode(layers);
     }
 
     /**
@@ -158,7 +198,8 @@ public final class VoxelData {
 
     @Override
     public boolean equals(Object o) {
-        return o instanceof VoxelData d && d.hash == hash && Arrays.equals(d.stored, stored);
+        return o instanceof VoxelData d && d.hash == hash && Arrays.equals(d.stored, stored)
+                && java.util.Objects.equals(layers, d.layers);
     }
 
     @Override

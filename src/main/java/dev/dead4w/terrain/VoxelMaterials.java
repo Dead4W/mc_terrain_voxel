@@ -69,7 +69,7 @@ public final class VoxelMaterials {
         List<Material> vanilla = new ArrayList<>();
         for (String s : new String[]{"stone", "granite", "diorite", "andesite", "tuff", "calcite", "dirt",
                 "coarse_dirt", "rooted_dirt", "sand", "red_sand", "gravel", "clay", "terracotta", "packed_ice",
-                "blue_ice", "dripstone_block", "smooth_basalt",
+                "ice", "blue_ice", "dripstone_block", "smooth_basalt",
                 "iron_ore", "deepslate_iron_ore", "copper_ore", "deepslate_copper_ore", "gold_ore",
                 "deepslate_gold_ore"})
             vanilla.add(uniform("minecraft", s));

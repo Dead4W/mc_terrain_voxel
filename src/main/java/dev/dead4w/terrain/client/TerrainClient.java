@@ -51,12 +51,11 @@ public final class TerrainClient {
     }
 
     private static void blockColors(RegisterColorHandlersEvent.Block event) {
-        var materials = VoxelMaterials.all();
-        for (int i = 0; i < materials.size() && i < TerrainBlocks.VOXEL.size(); i++) {
-            if (!materials.get(i).tintTop()) continue;
+        // Any primary block can carry tinted grass as its second material.
+        for (VoxelBlock block : TerrainBlocks.VOXEL) {
             event.register((state, level, pos, tint) -> level != null && pos != null
                     ? BiomeColors.getAverageGrassColor(level, pos) : GrassColor.getDefaultColor(),
-                    TerrainBlocks.VOXEL.get(i));
+                    block);
         }
     }
 }

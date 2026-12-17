@@ -70,24 +70,42 @@ public final class Voxels {
         return VoxelBits.full();
     }
 
-    /** Writes content: air when empty, the base block when full, otherwise the voxel twin and its block entity. */
+    /** Preserve surviving secondary cells when editing the combined occupancy mask. */
     public static void write(Level level, BlockPos pos, VoxelBlock voxel, long[] bits) {
-        if (VoxelBits.isEmpty(bits)) {
+        VoxelData data = VoxelData.of(bits);
+        if (level.getBlockState(pos).is(voxel)) {
+            VoxelData old = VoxelStore.data(level, pos);
+            if (old != null && old.layers() != null) data = old.reshape(data);
+        }
+        write(level, pos, voxel, data);
+    }
+
+    public static void write(Level level, BlockPos pos, VoxelBlock voxel, VoxelData data) {
+        var layers = data.layers();
+        if (layers != null) {
+            VoxelBlock other = twin(layers.material().defaultBlockState());
+            if (other == null) throw new IllegalArgumentException("Missing secondary voxel material");
+            if (VoxelBits.isEmpty(layers.primary().stored())) {
+                voxel = other;
+                data = layers.secondary();
+            }
+        }
+        if (VoxelBits.isEmpty(data.stored())) {
             level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
             return;
         }
-        if (VoxelBits.isFull(bits)) {
+        if (data.layers() == null && data.isSolidCube()) {
             level.setBlock(pos, voxel.base().defaultBlockState(), Block.UPDATE_ALL);
             return;
         }
         boolean wet = false;
         for (Direction direction : Direction.values())
-            if (direction != Direction.DOWN && level.getFluidState(pos.relative(direction)).is(FluidTags.WATER)) wet = true;
+            if (!data.isSolidCube() && direction != Direction.DOWN && level.getFluidState(pos.relative(direction)).is(FluidTags.WATER)) wet = true;
         boolean fill = VoxelStore.isFill(level, pos);
         BlockState current = level.getBlockState(pos);
         if (!current.is(voxel) || current.getValue(VoxelBlock.WATERLOGGED) != wet)
             level.setBlock(pos, voxel.defaultBlockState().setValue(VoxelBlock.WATERLOGGED, wet), Block.UPDATE_ALL);
-        VoxelStore.put(level.getChunk(pos), pos, bits, fill, false, true);
+        VoxelStore.put(level.getChunk(pos), pos, data, fill, false, true);
         breakPlantsAbove(level, pos);
     }
 }
