@@ -214,43 +214,48 @@ public final class VoxelBakedModel implements IDynamicBakedModel {
     private Mesh build(long[] bits, boolean snowCap) {
         List<BakedQuad> inner = new ArrayList<>();
         Map<Direction, List<BakedQuad>> sides = new EnumMap<>(Direction.class);
-        boolean[] mask = new boolean[256];
+        QuadBakingVertexConsumer qb = new QuadBakingVertexConsumer();
+        int[] mask = new int[256];
         for (Direction d : Direction.values()) {
             int axis = d.getAxis().ordinal(); // 0=x 1=y 2=z
             int step = d.getAxisDirection().getStep();
+            // Each input row packs 16 X positions. Scatter only exposed bits into
+            // mask[slice * 16 + a], where bit b is the second in-plane coordinate.
+            for (int row = 0; row < 256; row++) {
+                int y = row >> 4, z = row & 15;
+                int here = xRow(bits, row);
+                if (here == 0) continue;
+                int neighbor = switch (axis) {
+                    case 0 -> step > 0 ? here >>> 1 : here << 1;
+                    case 1 -> (y + step & ~15) == 0 ? xRow(bits, row + step * 16) : 0;
+                    default -> (z + step & ~15) == 0 ? xRow(bits, row + step) : 0;
+                };
+                for (int faces = here & ~neighbor; faces != 0; faces &= faces - 1) {
+                    int x = Integer.numberOfTrailingZeros(faces);
+                    switch (axis) {
+                        case 0 -> mask[x * 16 + y] |= 1 << z;
+                        case 1 -> mask[y * 16 + x] |= 1 << z;
+                        default -> mask[z * 16 + x] |= 1 << y;
+                    }
+                }
+            }
             for (int s = 0; s < 16; s++) {
-                boolean anyFace = false;
-                for (int a = 0; a < 16; a++)
-                    for (int b = 0; b < 16; b++) {
-                        boolean here = get(bits, axis, s, a, b);
-                        int ns = s + step;
-                        boolean neigh = ns >= 0 && ns < 16 && get(bits, axis, ns, a, b);
-                        mask[a * 16 + b] = here && !neigh;
-                        anyFace |= mask[a * 16 + b];
+                boolean boundary = step > 0 ? s == 15 : s == 0;
+                List<BakedQuad> out = inner;
+                for (int a = 0; a < 16; a++) {
+                    int index = s * 16 + a;
+                    while (mask[index] != 0) {
+                        if (boundary && out == inner) out = sides.computeIfAbsent(d, k -> new ArrayList<>());
+                        int b = Integer.numberOfTrailingZeros(mask[index]);
+                        int w = Integer.numberOfTrailingZeros(~(mask[index] >>> b));
+                        int run = ((1 << w) - 1) << b;
+                        int h = 0;
+                        do {
+                            mask[index + h++] &= ~run;
+                        } while (a + h < 16 && (mask[index + h] & run) == run);
+                        out.add(quad(qb, d, axis, s, a, a + h, b, b + w, snowCap));
                     }
-                if (!anyFace) continue;
-                boolean boundary = (step > 0 && s == 15) || (step < 0 && s == 0);
-                List<BakedQuad> out = boundary ? sides.computeIfAbsent(d, k -> new ArrayList<>()) : inner;
-                // greedy rectangles in the (a, b) plane
-                for (int a = 0; a < 16; a++)
-                    for (int b = 0; b < 16; ) {
-                        if (!mask[a * 16 + b]) {
-                            b++;
-                            continue;
-                        }
-                        int w = 1;
-                        while (b + w < 16 && mask[a * 16 + b + w]) w++;
-                        int h = 1;
-                        grow:
-                        while (a + h < 16) {
-                            for (int k = 0; k < w; k++) if (!mask[(a + h) * 16 + b + k]) break grow;
-                            h++;
-                        }
-                        for (int da = 0; da < h; da++)
-                            for (int k = 0; k < w; k++) mask[(a + da) * 16 + b + k] = false;
-                        out.add(quad(d, axis, s, a, a + h, b, b + w, snowCap));
-                        b += w;
-                    }
+                }
             }
         }
         if (inner instanceof ArrayList<?> list) list.trimToSize();
@@ -264,18 +269,11 @@ public final class VoxelBakedModel implements IDynamicBakedModel {
         return new Mesh(inner, sides, quads, bytes);
     }
 
-    /** (axis, slice, a, b) → voxel; a/b are the two other axes in x,y,z order. */
-    private static boolean get(long[] bits, int axis, int s, int a, int b) {
-        int x, y, z;
-        switch (axis) {
-            case 0 -> { x = s; y = a; z = b; }
-            case 1 -> { y = s; x = a; z = b; }
-            default -> { z = s; x = a; y = b; }
-        }
-        return VoxelBits.get(bits, VoxelBits.idx(x, y, z));
+    private static int xRow(long[] bits, int row) {
+        return (int) (bits[row >>> 2] >>> ((row & 3) * 16)) & 0xffff;
     }
 
-    private BakedQuad quad(Direction d, int axis, int s, int a0, int a1, int b0, int b1, boolean snowCap) {
+    private BakedQuad quad(QuadBakingVertexConsumer qb, Direction d, int axis, int s, int a0, int a1, int b0, int b1, boolean snowCap) {
         float plane = (d.getAxisDirection().getStep() > 0 ? s + 1 : s) / 16f;
         float A0 = a0 / 16f, A1 = a1 / 16f, B0 = b0 / 16f, B1 = b1 / 16f;
         float x0, x1, y0, y1, z0, z1;
@@ -284,36 +282,40 @@ public final class VoxelBakedModel implements IDynamicBakedModel {
             case 1 -> { y0 = y1 = plane; x0 = A0; x1 = A1; z0 = B0; z1 = B1; }
             default -> { z0 = z1 = plane; x0 = A0; x1 = A1; y0 = B0; y1 = B1; }
         }
-        float[][] v = switch (d) {
-            case UP -> new float[][]{{x0, y1, z0}, {x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}};
-            case DOWN -> new float[][]{{x0, y0, z1}, {x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}};
-            case NORTH -> new float[][]{{x1, y1, z0}, {x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}};
-            case SOUTH -> new float[][]{{x0, y1, z1}, {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}};
-            case WEST -> new float[][]{{x0, y1, z0}, {x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}};
-            case EAST -> new float[][]{{x1, y1, z1}, {x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}};
+        // Four corners in winding order. Each octal digit selects high X/Y/Z via bits 1/2/4.
+        int corners = switch (d) {
+            case UP -> 00451;
+            case DOWN -> 04015;
+            case NORTH -> 03102;
+            case SOUTH -> 02013;
+            case WEST -> 02046;
+            case EAST -> 06402;
         };
         // Side texture of grass is dirt plus a fringe, so a step shows a dirt slice. Same pixel grid as before,
         // only the sprite changes: one texel per sub-voxel, no fold. In the snow that face is snow instead.
         boolean cover = snowCap && (d == Direction.UP || d.getAxis().isHorizontal());
         boolean cap = !cover && wrapTop && d.getAxis().isHorizontal();
         TextureAtlasSprite sprite = cover ? snow : d == Direction.UP || cap ? top : d == Direction.DOWN ? bottom : side;
-        QuadBakingVertexConsumer qb = new QuadBakingVertexConsumer();
         qb.setSprite(sprite);
         qb.setDirection(d);
         qb.setTintIndex(!cover && tintTop && (d == Direction.UP || cap) ? 0 : -1);
         qb.setShade(true);
         qb.setHasAmbientOcclusion(false);
-        for (float[] p : v) {
+        for (int shift = 9; shift >= 0; shift -= 3) {
+            int corner = corners >>> shift;
+            float x = (corner & 1) == 0 ? x0 : x1;
+            float y = (corner & 2) == 0 ? y0 : y1;
+            float z = (corner & 4) == 0 ? z0 : z1;
             float u, w;
             switch (d) {
-                case UP -> { u = p[0]; w = p[2]; }
-                case DOWN -> { u = p[0]; w = 1 - p[2]; }
-                case NORTH -> { u = 1 - p[0]; w = 1 - p[1]; }
-                case SOUTH -> { u = p[0]; w = 1 - p[1]; }
-                case WEST -> { u = p[2]; w = 1 - p[1]; }
-                default -> { u = 1 - p[2]; w = 1 - p[1]; }
+                case UP -> { u = x; w = z; }
+                case DOWN -> { u = x; w = 1 - z; }
+                case NORTH -> { u = 1 - x; w = 1 - y; }
+                case SOUTH -> { u = x; w = 1 - y; }
+                case WEST -> { u = z; w = 1 - y; }
+                default -> { u = 1 - z; w = 1 - y; }
             }
-            qb.addVertex(p[0], p[1], p[2]).setColor(-1).setUv(sprite.getU(u), sprite.getV(w))
+            qb.addVertex(x, y, z).setColor(-1).setUv(sprite.getU(u), sprite.getV(w))
                     .setNormal(d.getStepX(), d.getStepY(), d.getStepZ());
         }
         return qb.bakeQuad();
