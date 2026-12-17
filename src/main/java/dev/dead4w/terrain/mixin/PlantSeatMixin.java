@@ -3,6 +3,8 @@ package dev.dead4w.terrain.mixin;
 import dev.dead4w.terrain.PlantSeat;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.block.CactusBlock;
+import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.shapes.CollisionContext;
@@ -28,9 +30,18 @@ public abstract class PlantSeatMixin {
     }
 
     private void terrain_voxel$sinkShape(BlockGetter level, BlockPos pos, CallbackInfoReturnable<VoxelShape> cir) {
-        if (!PlantSeat.standing((BlockState) (Object) this)) return;
+        BlockState state = (BlockState) (Object) this;
+        if (!PlantSeat.standing(state)) return;
         VoxelShape shape = cir.getReturnValue();
         if (shape.isEmpty()) return;
+        if (state.getBlock() instanceof CactusBlock) {
+            int depth = PlantSeat.cactusDepth(level, pos);
+            if (depth > 0) {
+                var box = shape.bounds();
+                cir.setReturnValue(Shapes.box(box.minX, -depth / 16.0, box.minZ, box.maxX, box.maxY, box.maxZ));
+            }
+            return;
+        }
         double sink = PlantSeat.sink(level, pos);
         if (sink > 0) cir.setReturnValue(shape.move(0, -sink, 0));
     }

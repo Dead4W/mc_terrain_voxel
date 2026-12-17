@@ -165,6 +165,26 @@ public final class PlantSeat {
         return low == 16 ? Float.NaN : y + (low + 1) / 16f;
     }
 
+    /** Only the bottom cactus segment extends. Bury its sides to the lowest surface under the body. */
+    public static int cactusDepth(BlockGetter level, BlockPos pos) {
+        BlockPos.MutableBlockPos cursor = CURSOR.get().setWithOffset(pos, Direction.DOWN);
+        if (!(level.getBlockState(cursor).getBlock() instanceof VoxelBlock)) return 0;
+        VoxelData soil = VoxelStore.data(level, cursor);
+        if (soil == null || soil.isSolidCube()) return 0;
+        int depth = 0;
+        for (int x = 1; x <= 14; x++)
+            for (int z = 1; z <= 14; z++) {
+                int top = soil.columnTop(x, z);
+                int drop = 15 - top;
+                if (top < 0) {
+                    float surface = columnSurface(level, cursor, pos.getX(), pos.getY() - 1, pos.getZ(), x, z);
+                    if (!Float.isNaN(surface)) drop = Math.round((pos.getY() - surface) * 16);
+                }
+                depth = Math.max(depth, drop);
+            }
+        return depth;
+    }
+
     /** World Y of the ground in this column, or NaN when the column is empty. */
     private static float columnSurface(BlockGetter level, BlockPos.MutableBlockPos cursor, int x, int soilY, int z, int sx, int sz) {
         for (int dy = 0; dy < 3; dy++) {

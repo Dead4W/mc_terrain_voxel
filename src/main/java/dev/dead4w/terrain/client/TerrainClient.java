@@ -26,6 +26,10 @@ public final class TerrainClient {
     }
 
     private static void models(ModelEvent.ModifyBakingResult event) {
+        for (var state : net.minecraft.world.level.block.Blocks.CACTUS.getStateDefinition().getPossibleStates()) {
+            var loc = BlockModelShaper.stateToModelLocation(state);
+            event.getModels().computeIfPresent(loc, (key, model) -> new CactusModel(model));
+        }
         var atlas = InventoryMenu.BLOCK_ATLAS;
         var snow = sprite(event, atlas, "minecraft:block/snow");
         var materials = VoxelMaterials.all();

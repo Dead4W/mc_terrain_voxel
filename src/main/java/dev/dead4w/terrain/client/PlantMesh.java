@@ -5,6 +5,7 @@ import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.CactusBlock;
 import net.minecraft.world.phys.Vec3;
 
 /** Shears a plant quad so each vertex sits on the voxel surface under that point, instead of one shared drop. */
@@ -12,7 +13,7 @@ public final class PlantMesh {
     private PlantMesh() {}
 
     public static BakedQuad seat(BlockAndTintGetter level, BlockState state, BlockPos pos, BakedQuad quad) {
-        if (!PlantSeat.standing(state)) return quad;
+        if (state.getBlock() instanceof CactusBlock || !PlantSeat.standing(state)) return quad;
         int[] src = quad.getVertices();
         if (src.length != 32) return quad;
         Vec3 off = state.getOffset(level, pos);
